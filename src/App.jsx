@@ -30,6 +30,7 @@ import UpdateModal from './components/downloads/UpdateModal.jsx'
 import UpdateAllSession from './components/downloads/UpdateAllSession.jsx'
 import InstallFlowHost from './components/downloads/InstallFlowHost.jsx'
 import LibraryUpdateModal from './components/ui/LibraryUpdateModal.jsx'
+import LibraryTaskProgress from './components/ui/LibraryTaskProgress.jsx'
 import DownloadsStatus from './components/downloads/DownloadsStatus.jsx'
 import { useToast } from './components/ui/toast/ToastContext.jsx'
 import NotificationCenter from './components/ui/toast/NotificationCenter.jsx'
@@ -42,6 +43,7 @@ import {
 import { DEFAULT_SEARCH_FIELD_IDS, normalizeSearchFieldIds } from './utils/searchFields.js'
 import { resolveMetadataSearch, resolveSearchTarget } from './utils/metadataSearch.js'
 import { useAppUpdate } from './hooks/useAppUpdate.js'
+import useF95ChangelogRefresh from './hooks/useF95ChangelogRefresh.js'
 import { useWindowState } from './hooks/useWindowState.js'
 import { useMouseShortcuts } from './hooks/useMouseShortcuts.js'
 import { useViewHistory } from './hooks/useViewHistory.js'
@@ -661,6 +663,7 @@ const App = () => {
     (libraryView === 'collections' || (activeFilters?.collectionIds?.length || 0) > 0)
 
   const toast = useToast()
+  const { progress: changelogProgress, refresh: refreshF95Changelogs, stop: stopF95Changelogs } = useF95ChangelogRefresh(toast)
   const {
     appUpdateNotice, setAppUpdateNotice, appUpdateActionBusy,
     handleUpdateStatus, handleAppUpdateAction,
@@ -1597,8 +1600,9 @@ const App = () => {
       handleAppUpdateAction()
       return
     }
+    if (choice === 'changelogs') refreshF95Changelogs()
     if (choice === 'games') setUpdateAllOpen(true)
-  }, [handleAppUpdateAction])
+  }, [handleAppUpdateAction, refreshF95Changelogs])
 
   const confirmLibraryRefresh = useCallback(async (mode) => {
     if (refreshLibraryBusy) return
@@ -3060,42 +3064,12 @@ const App = () => {
         </div>
       )}
 
-      {importProgress.text && (
-        <div className="absolute bottom-[60px] left-1/2 transform -translate-x-1/2 w-[900px] bg-primary flex items-center justify-center p-2 z-[1500] border border-border opacity-95">
-          <div className="flex items-center w-[880px] gap-2">
-            <span className="w-[450px] text-[10px] text-text">{importProgress.text}</span>
-            <div className="relative w-[300px]">
-              <div className="h-[15px] bg-progressBackground rounded overflow-hidden">
-                <div className="h-full bg-progressForeground" style={{ width: `${(importProgress.progress / (importProgress.total || 1)) * 100}%` }}></div>
-              </div>
-              <span
-                className="absolute inset-0 flex items-center justify-center gap-1 px-1 text-[10px] text-text overflow-hidden whitespace-nowrap"
-                title={importProgress.title || undefined}
-              >
-                {importProgress.percent != null || importProgress.phase === 'extracting' ? (
-                  <>
-                    {importProgress.title && (
-                      <span className="min-w-0 overflow-hidden text-ellipsis">{importProgress.title}</span>
-                    )}
-                    <span className="shrink-0">
-                      {formatPercent(importProgress.percent ?? importProgress.progress)}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    Game {formatProgressNumber(importProgress.progress, { clamp: false })}/{formatProgressNumber(importProgress.total, { clamp: false })}
-                  </>
-                )}
-              </span>
-            </div>
-            {importProgress.canCancel && (
-              <button onClick={cancelImport} className="bg-danger hover:bg-dangerHover px-3 py-1 text-[10px] text-white">
-                Cancel Import
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+      <LibraryTaskProgress
+        progress={importProgress.text ? importProgress : changelogProgress}
+        countLabel={importProgress.text ? 'Game' : 'Thread'}
+        onCancel={importProgress.text ? cancelImport : stopF95Changelogs}
+        cancelLabel={importProgress.text ? 'Cancel Import' : 'Stop after current'}
+      />
 
       {/* App-update notice is now shown via the toast system (see the
           appUpdateNotice -> toast bridge effect above), replacing the old
@@ -3203,6 +3177,7 @@ const App = () => {
       <LibraryUpdateModal
         open={libraryUpdateModalOpen}
         updateCount={updatableGames.length}
+        changelogBusy={Boolean(changelogProgress)}
         onChoose={handleLibraryUpdateChoice}
         onClose={() => setLibraryUpdateModalOpen(false)}
       />

@@ -216,6 +216,17 @@ describe('f95 challenge fallback', () => {
     expect(accountStub.ensureFreshCookies).toHaveBeenCalledOnce()
   })
 
+  it('reports an unreadable first post without treating it as a whole-session error', async () => {
+    const { handlers } = installStubs()
+    fresh('../electron/ipc/updateLinks.js')()
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true, text: async () => '<html data-logged-in="false"><body>Login Required</body></html>',
+    })))
+    expect(await handlers.get('update-links-get')(null, { threadId: '308445' })).toMatchObject({
+      ok: false, code: 'THREAD_UNREADABLE', error: expect.stringContaining('first post'),
+    })
+  })
+
   it('signals F95 rate limiting so a library refresh can stop', async () => {
     installStubs()
     const updateLinks = fresh('../electron/ipc/updateLinks.js')

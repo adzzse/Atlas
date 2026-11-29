@@ -242,7 +242,9 @@ async function fetchUpdateLinks(threadId, reuseSession) {
   const parsed = parseThreadDownloads(html);
 
   if (!parsed.found) {
-    throw new Error("Could not read the thread. It may have been removed or moved.");
+    const error = new Error("Could not read the thread's first post. Check whether your account can open it on F95zone.");
+    error.code = "THREAD_UNREADABLE";
+    throw error;
   }
   // A guest render has no masked links at all, which is the clearest signal
   // that the session did not apply.
@@ -376,8 +378,9 @@ function registerUpdateLinkHandlers() {
       if (!threadId) return { ok: false, error: "No F95 thread id for this game" };
       return await getUpdateLinks(threadId, { force, reuseSession });
     } catch (err) {
-      console.warn(`update-links-get failed for thread ${threadId ?? '?'}:`, err.message || err);
-      return { ok: false, code: err.code || "", error: err.message || String(err) };
+      const failure = { code: err.code || "", error: err.message || String(err) };
+      appLog.write("f95-links", { event: "request-failed", threadId: String(threadId ?? ""), ...failure }, { devtools: true });
+      return { ok: false, ...failure };
     }
   });
 
