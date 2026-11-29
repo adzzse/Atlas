@@ -22,6 +22,7 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 - Windows games that require administrator access now fall back to the Windows UAC prompt when direct launch is denied. Launch errors are shown on the detail page instead of silently reporting success.
 
 ### Added
+- A game's About panel now shows the changelog from its linked F95zone thread.
 - Category fields in the Banner Editor can show only visual novels, displaying VN/Visual Novel as VN and hiding other categories without changing game metadata.
 - The main window's Back/Forward shortcuts share one history. Side buttons respect custom bindings, restore filters, and leave open dialogs in place.
 - Notification center in both header layouts shows full details and actions, with individual/all-read controls and the latest 100 notifications retained across restarts. Popup expiry or dismissal no longer loses the message.

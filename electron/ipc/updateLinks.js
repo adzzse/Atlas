@@ -209,6 +209,7 @@ async function getUpdateLinks(threadId, { force = false } = {}) {
     // The version the thread itself advertises, not the catalog's copy. Empty
     // when the title carries none; the tab then shows only the source name.
     version: parsed.version || "",
+    changelog: parsed.changelog || "",
     // Re-interleaved into POST ORDER. The selection splits one ordered list into
     // singles, sets and unsupported; concatenating those buckets would render
     // every unsupported build after every working one, which puts Being a DIK's

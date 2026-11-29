@@ -13,8 +13,8 @@
 //
 // This is deliberately NOT a full port. The scraper also extracts title,
 // prefixes, rating, tags, overview, screenshots and external store ids - all
-// of which Atlas already has from the catalog. Only the four link buckets are
-// reproduced here, because those are the only part that has to be per-user.
+// of which Atlas already has from the catalog. F95 changelogs travel here too
+// because the catalog does not include them and we already have the first post.
 //
 // KEEP IN SYNC with f95_detail.py and lc_detail.py. The four-bucket machine
 // below (downloads / patches / extras / translations) comes from f95_detail.py,
@@ -37,6 +37,20 @@
 const TAG = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
 
 const ATTR = /([a-zA-Z-]+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s>]+))/g;
+
+// XenForo nests divs inside both posts and spoilers. Stop at the matching
+// close so a following section or reply cannot be included.
+function findDivEnd(html, start) {
+  let depth = 1;
+  TAG.lastIndex = start;
+  let tag;
+  while ((tag = TAG.exec(html)) !== null) {
+    if (tag[2].toLowerCase() !== "div") continue;
+    depth += tag[1] === "/" ? -1 : 1;
+    if (depth === 0) return tag.index;
+  }
+  return html.length;
+}
 
 function parseAttributes(raw) {
   const out = {};
@@ -581,6 +595,55 @@ function versionFromTitle(title) {
   return "Unknown";
 }
 
+const CHANGELOG_TITLE = /^(?:changes?[\s-]*logs?|version history)\s*:?\s*$/i;
+const POST_SECTION = /^(?:overview|developer notes?|install(?:ation)?(?: instructions)?|downloads?(?: links?)?|screens(?:hots)?|previews?|extras?|patches|translations?)\s*:?\s*$/i;
+const SPOILER_TITLE = /<span\b[^>]*\bbbCodeSpoiler-button-title\b[^>]*>([\s\S]*?)<\/span>/i;
+
+// Keep version line breaks and labels from nested spoilers when flattening
+// the forum markup for the plain-text renderer.
+function changelogText(html) {
+  return html
+    .replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<button\b[^>]*>([\s\S]*?)<\/button>/gi, (_, button) => {
+      const title = button.match(SPOILER_TITLE)?.[1];
+      return title ? "<br>" + title + "<br>" : "";
+    })
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/<br\s*\/?>|<\/(?:div|p|ul|ol|h[1-6])\s*>/gi, "\n")
+    .replace(/<li\b[^>]*>/gi, "\n• ")
+    .split("\n")
+    .map(stripTags)
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+// Posters either name the spoiler itself or put a heading before the release
+// notes. Bound the inline form by the next standard post heading.
+function extractChangelog(body) {
+  const spoilers = /<button\b[^>]*\bbbCodeSpoiler-button\b[^>]*>([\s\S]*?)<\/button>\s*<div\b[^>]*\bbbCodeSpoiler-content\b[^>]*>/gi;
+  for (const opening of body.matchAll(spoilers)) {
+    if (!CHANGELOG_TITLE.test(stripTags(opening[1].match(SPOILER_TITLE)?.[1]))) continue;
+    const start = opening.index + opening[0].length;
+    return changelogText(body.slice(start, findDivEnd(body, start)));
+  }
+
+  let start = null;
+  let end = body.length;
+  const headings = /<(b|strong|h[1-6])\b[^>]*>([\s\S]*?)<\/\1>|<span\b[^>]*>([^<]*)<\/span>|(?:^|<br\s*\/?>)\s*([a-z][a-z \t-]*:?)\s*(?=<br\s*\/?>)/gi;
+  for (const heading of body.matchAll(headings)) {
+    const title = stripTags(heading[2] ?? heading[3] ?? heading[4]);
+    if (start === null && CHANGELOG_TITLE.test(title)) {
+      start = heading.index + heading[0].length;
+    } else if (start !== null && POST_SECTION.test(title)) {
+      end = heading.index;
+      break;
+    }
+  }
+  if (start === null) return "";
+  return changelogText(body.slice(start, end).replace(/^(?:\s|<\/span>)*:\s*/i, ""));
+}
+
 /**
  * Parse the download buckets out of a thread page.
  *
@@ -590,7 +653,7 @@ function versionFromTitle(title) {
  *   every existing caller is unaffected.
  * @returns {{downloads:Array, patches:Array, extras:Array, translations:Array,
  *            loggedIn:boolean|null, threadId:string|null, found:boolean,
- *            title:string, version:string}}
+ *            title:string, version:string, changelog?:string}}
  */
 function parseThreadDownloads(html, site = "f95") {
   const cfg = SITES[site] || SITES.f95;
@@ -626,26 +689,19 @@ function parseThreadDownloads(html, site = "f95") {
     if (keyMatch) out.threadId = keyMatch[1];
   }
 
-  // First post body. Everything below lives inside it, so the scan is bounded
-  // to that region by tracking div depth to the matching close tag.
-  const openMatch = source.match(cfg.bodyPattern);
+  // F95 can use bbWrapper outside the post as well, for example in profile
+  // fields. Prefer the first message body when we have a full page.
+  const article = cfg === SITES.f95
+    ? source.match(/<article\b[^>]*class="[^"]*\bmessage-body\b[^"]*"[^>]*>([\s\S]*?)<\/article>/i)
+    : null;
+  const post = article ? article[1] : source;
+  const openMatch = post.match(cfg.bodyPattern);
   if (!openMatch) return out;
   out.found = true;
 
   const bodyStart = openMatch.index + openMatch[0].length;
-  let depth = 1;
-  let bodyEnd = source.length;
-  TAG.lastIndex = bodyStart;
-  let scan;
-  while ((scan = TAG.exec(source)) !== null) {
-    if (scan[2].toLowerCase() !== "div") continue;
-    depth += scan[1] === "/" ? -1 : 1;
-    if (depth === 0) {
-      bodyEnd = scan.index;
-      break;
-    }
-  }
-  const body = source.slice(bodyStart, bodyEnd);
+  const body = post.slice(bodyStart, findDivEnd(post, bodyStart));
+  if (cfg === SITES.f95) out.changelog = extractChangelog(body);
 
   const buckets = {
     downloads: out.downloads,

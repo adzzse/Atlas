@@ -96,6 +96,46 @@ const fresh = (path) => {
 }
 
 describe('f95 challenge fallback', () => {
+  it.each([
+    [
+      '<div class="bbCodeSpoiler"><button class="bbCodeSpoiler-button">' +
+        'Spoiler: <span class="bbCodeSpoiler-button-title">Change-Log:</span></button>' +
+        '<div class="bbCodeSpoiler-content"><div class="bbCodeBlock-content">' +
+        '<b>v2.0</b><br>New &amp; improved<div><ul><li>Fixed saves</li></ul></div>' +
+        '</div></div></div>',
+      'v2.0\nNew & improved\n• Fixed saves',
+    ],
+    [
+      '<span><strong>Changelog</strong>:</span><br><b>v2.0</b><br>Fixed saves<br>' +
+        '<strong>Installation:</strong><br>Extract and run<br>',
+      'v2.0\nFixed saves',
+    ],
+    [
+      'Overview:<br>Example<br>Change log:<br>Fixed mobile saves<br>Installation:<br>Extract and run<br>',
+      'Fixed mobile saves',
+    ],
+    [
+      '<span style="color: red">Changelog:</span><br>Fixed saves<br>',
+      'Fixed saves',
+    ],
+    ['<b>Overview:</b><br>Nothing new<br>', ''],
+  ])('returns and caches the original post changelog (%#)', async (section, expected) => {
+    installStubs()
+    const updateLinks = fresh('../electron/ipc/updateLinks.js')
+    const post = (content) => '<article class="message-body"><div class="bbWrapper">' + content + '</div></article>'
+    const html = '<html data-content-key="thread-308445" data-logged-in="true"><div class="bbWrapper">Profile</div>' +
+      post(section + bodyWithMega) + post('<b>Changelog:</b><br>A reply.') + '</html>'
+    const fetchThread = vi.fn(async () => ({ ok: true, status: 200, text: async () => html }))
+    vi.stubGlobal('fetch', fetchThread)
+
+    const result = await updateLinks.getUpdateLinks('308445')
+    expect(result.changelog).toBe(expected)
+    expect(result.links[0].host).toContain('mega')
+    const cached = await updateLinks.getUpdateLinks('308445')
+    expect(cached).toMatchObject({ changelog: expected, cached: true })
+    expect(fetchThread).toHaveBeenCalledOnce()
+  })
+
   it('loads the thread in a window when the headless fetch is challenged', async () => {
     const { windowStub } = installStubs({ windowHtml: f95page('true', bodyWithMega) })
     const updateLinks = fresh('../electron/ipc/updateLinks.js')
