@@ -202,3 +202,45 @@ describe('notification center', () => {
     expect(screen.getByText('No notifications yet.')).toBeTruthy()
   })
 })
+
+describe('Windows taskbar badge', () => {
+  afterEach(() => { delete navigator.setAppBadge; vi.unstubAllGlobals() })
+
+  it('matches the restored unread count and updates when notices are read or added', () => {
+    const setAppBadge = vi.fn().mockResolvedValue()
+    Object.defineProperty(navigator, 'setAppBadge', { configurable: true, value: setAppBadge })
+    let visible = true
+    let visibilityListener
+    vi.stubGlobal('electronAPI', {
+      isWindows: () => true,
+      onWindowVisibilityChanged: (callback) => {
+        visibilityListener = callback
+        callback(visible)
+        return () => { visibilityListener = null }
+      },
+    })
+    window.localStorage.setItem('atlas-notifications', JSON.stringify([
+      { id: 'first', title: 'First', message: '', read: false },
+      { id: 'second', title: 'Second', message: '', read: false },
+      { id: 'seen', title: 'Already read', message: '', read: true },
+    ]))
+    const store = mountNotifications(<NotificationCenter />)
+    const trigger = screen.getByRole('button', { name: 'Notifications (2 unread)' })
+    expect(setAppBadge.mock.calls).toEqual([[2]])
+    fireEvent.click(trigger)
+    const panel = within(screen.getByRole('region', { name: 'Notifications' }))
+    fireEvent.click(panel.getAllByRole('button', { name: 'Mark as read' })[0])
+    fireEvent.click(panel.getByRole('button', { name: 'Mark all as read' }))
+    act(() => store.api.info('New notice'))
+    expect(setAppBadge.mock.calls).toEqual([[2], [1], [0], [1]])
+
+    visible = false
+    act(() => visibilityListener(false))
+    act(() => store.api.info('While minimized'))
+    expect(setAppBadge).toHaveBeenLastCalledWith(2)
+    setAppBadge.mockClear()
+    visible = true
+    act(() => visibilityListener(true))
+    expect(setAppBadge).toHaveBeenCalledExactlyOnceWith(2)
+  })
+})

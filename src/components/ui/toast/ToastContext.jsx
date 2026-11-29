@@ -36,6 +36,16 @@ export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState(readHistory)
   const timers = useRef(new Map())
   const dismissCallbacks = useRef(new Map())
+  const unreadCount = toasts.filter((t) => !t.read).length
+
+  useEffect(() => {
+    if (!window.electronAPI?.isWindows?.() || typeof navigator.setAppBadge !== 'function') return
+    // The subscription runs immediately so minimized windows still receive count
+    // changes. Restoring from the tray recreates the taskbar button and its overlay.
+    return window.electronAPI.onWindowVisibilityChanged(() => {
+      navigator.setAppBadge(unreadCount).catch((error) => console.warn('Could not update taskbar badge:', error))
+    })
+  }, [unreadCount])
 
   useEffect(() => {
     try {
@@ -138,9 +148,9 @@ export function ToastProvider({ children }) {
   // Separate contexts keep useToast stable: update effects depend on it and would otherwise loop.
   const notifications = useMemo(() => ({
     notifications: toasts,
-    unreadCount: toasts.filter((t) => !t.read).length,
+    unreadCount,
     markRead, markAllRead,
-  }), [toasts, markRead, markAllRead])
+  }), [toasts, unreadCount, markRead, markAllRead])
 
   // Cap visible toasts; keep the newest MAX_VISIBLE (older ones drop off the
   // top of the stack). They aren't destroyed from state churn — we just render

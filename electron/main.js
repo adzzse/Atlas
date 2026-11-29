@@ -138,6 +138,7 @@ const {
 const { startSteamScan } = require('./scanners/steamscanner')
 const { startScan } = require('./scanners/f95scanner')
 const { deletePathWithElevationFallback } = require('./deleteUtils')
+const { RESOLVER_PARTITION } = require('./downloads/maskedResolver')
 
 // IPC domain modules
 const { registerGamesHandlers, broadcastGameDeleted } = require('./ipc/games')
@@ -2242,6 +2243,15 @@ app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return
 
   registerDataLocationHandlers()
+
+  // Electron applies web badges app-wide, even across persistent sessions.
+  // Register before the resolver opens pages or starts their service workers.
+  if (process.platform === 'win32') {
+    const resolverSession = session.fromPartition(RESOLVER_PARTITION)
+    const filePath = path.join(__dirname, 'downloads', 'disableWebBadging.js')
+    resolverSession.registerPreloadScript({ type: 'frame', filePath })
+    resolverSession.registerPreloadScript({ type: 'service-worker', filePath })
+  }
 
   // Serve local downloaded media (atlas-media://local/<encoded-abs-path>).
   // Files are only served from within the app's asset base directory.

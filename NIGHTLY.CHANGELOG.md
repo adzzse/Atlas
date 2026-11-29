@@ -9,6 +9,7 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 ## Fork — unreleased
 
 ### Fixed
+- The Windows taskbar badge follows the Atlas notification center, including after restoring from the tray. Embedded forum pages can no longer overwrite it.
 - Mouse Back/Forward buttons now work over the main window's web content, where Chromium delivers side-button mouse events without an app command.
 - LewdCorner tier detection uses the bundled site configuration. The personal binary update feed is unchanged.
 - Detail-page partial media refresh warnings use the in-app dialog while keeping failure details, and Escape cannot leave the page through an open confirmation.
