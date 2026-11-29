@@ -52,7 +52,7 @@ function clearUpdateLinkCache(threadId = null) {
   else cache.delete(cacheKey(threadId));
 }
 
-async function fetchThreadHtml(threadId) {
+async function fetchThreadHtml(threadId, reuseSession) {
   const url = THREAD_URL.replace("{id}", encodeURIComponent(String(threadId)));
   const freshStartedAt = Date.now();
   const stages = { ensureFreshMs: 0, attemptMs: 0, windowMs: 0 };
@@ -67,10 +67,13 @@ async function fetchThreadHtml(threadId) {
   // effect, so still call it — but its boolean runs over the axios liveness
   // check, which Cloudflare challenges regardless of cookie validity. A false
   // proves nothing, so attempt silently and let the failure logs speak.
-  try {
-    await accountStore.ensureFreshCookies("f95");
-  } catch (err) {
-    console.warn("Could not refresh F95 cookies:", err.message);
+  // A batch can reuse the session after its first authenticated thread.
+  if (!reuseSession) {
+    try {
+      await accountStore.ensureFreshCookies("f95");
+    } catch (err) {
+      console.warn("Could not refresh F95 cookies:", err.message);
+    }
   }
   stages.ensureFreshMs = Date.now() - freshStartedAt;
   const cookieHeader = accountStore.getCookieHeaderForUrl(url) || "";
@@ -144,6 +147,13 @@ async function fetchThreadHtml(threadId) {
     throw err;
   }
   stages.attemptMs += Date.now() - attemptStartedAt;
+  // A library batch must stop submitting requests when the forum throttles it.
+  if (response.status === 429) {
+    const error = new Error("F95zone is limiting requests. Try again later.");
+    error.code = "RATE_LIMITED";
+    throw error;
+  }
+
   // 403 and the challenge-signed 200 steer into the window, shared with the
   // LC fetcher; the onSteer line records the status that forced it.
   try {
@@ -175,14 +185,14 @@ async function fetchThreadHtml(threadId) {
 // The write lock keeps this outside other features' SQLite transactions.
 function saveChangelog({ threadId, version, changelog, fetchedAt }) {
   const db = dbIndex.db;
-  if (!db) return Promise.resolve();
+  if (!db) return Promise.resolve(false);
   return withWriteLock("f95.saveChangelog", () => new Promise((resolve, reject) => {
     db.run(`
       INSERT INTO f95_changelog_cache (f95_id, changelog, version, fetched_at)
       VALUES (?, ?, ?, ?)
       ON CONFLICT(f95_id) DO UPDATE SET
         changelog = excluded.changelog, version = excluded.version, fetched_at = excluded.fetched_at
-    `, [threadId, changelog, version, fetchedAt], (err) => err ? reject(err) : resolve());
+    `, [threadId, changelog, version, fetchedAt], (err) => err ? reject(err) : resolve(true));
   }));
 }
 
@@ -206,14 +216,14 @@ function readChangelog(threadId) {
  * split archives it deliberately left out - see groupClassifier for why those
  * are not offered.
  */
-async function getUpdateLinks(threadId, { force = false } = {}) {
+async function getUpdateLinks(threadId, { force = false, reuseSession = false } = {}) {
   const key = cacheKey(threadId);
   if (pending.has(key)) return pending.get(key);
   if (!force && cache.has(key)) {
     return { ...cache.get(key).payload, cached: true };
   }
 
-  const request = fetchUpdateLinks(threadId);
+  const request = fetchUpdateLinks(threadId, reuseSession);
   pending.set(key, request);
   try {
     return await request;
@@ -223,12 +233,12 @@ async function getUpdateLinks(threadId, { force = false } = {}) {
 }
 
 // A single successful thread read supplies both the mirrors and offline notes.
-async function fetchUpdateLinks(threadId) {
+async function fetchUpdateLinks(threadId, reuseSession) {
 
   // Same one-line summary the LC side logs; per-stage ms live in the
   // ses.fetch / window lines above, the total pairs the two for comparison.
   const fetchStartedAt = Date.now();
-  const { html, stages } = await fetchThreadHtml(threadId);
+  const { html, stages } = await fetchThreadHtml(threadId, reuseSession);
   const parsed = parseThreadDownloads(html);
 
   if (!parsed.found) {
@@ -255,6 +265,7 @@ async function fetchUpdateLinks(threadId) {
     // when the title carries none; the tab then shows only the source name.
     version: parsed.version || "",
     changelog: parsed.changelog || "",
+    changelogSaved: false,
     // Re-interleaved into POST ORDER. The selection splits one ordered list into
     // singles, sets and unsupported; concatenating those buckets would render
     // every unsupported build after every working one, which puts Being a DIK's
@@ -337,7 +348,7 @@ async function fetchUpdateLinks(threadId) {
   };
 
   try {
-    await saveChangelog(payload);
+    payload.changelogSaved = await saveChangelog(payload);
   } catch (err) {
     // A cache write failure must not hide the links the user just fetched.
     console.warn(`Could not save F95 changelog for thread ${threadId}:`, err.message || err);
@@ -360,10 +371,10 @@ function registerUpdateLinkHandlers() {
   // About can show a thread's last successful snapshot before contacting F95.
   ipcMain.handle("f95-changelog-cache-get", (_event, { threadId } = {}) => readChangelog(threadId));
 
-  ipcMain.handle("update-links-get", async (event, { threadId, force = false } = {}) => {
+  ipcMain.handle("update-links-get", async (event, { threadId, force = false, reuseSession = false } = {}) => {
     try {
       if (!threadId) return { ok: false, error: "No F95 thread id for this game" };
-      return await getUpdateLinks(threadId, { force });
+      return await getUpdateLinks(threadId, { force, reuseSession });
     } catch (err) {
       console.warn(`update-links-get failed for thread ${threadId ?? '?'}:`, err.message || err);
       return { ok: false, code: err.code || "", error: err.message || String(err) };

@@ -87,7 +87,7 @@ const installStubs = ({ windowHtml = null, withPartition = false, cookieHeader =
   restoreLoad = () => {
     Module._load = originalLoad
   }
-  return { windowStub, partitionSeeds, fakeSes, handlers }
+  return { windowStub, partitionSeeds, fakeSes, handlers, accountStub }
 }
 
 afterEach(() => {
@@ -170,7 +170,7 @@ describe('f95 challenge fallback', () => {
     try {
       fresh('../electron/ipc/updateLinks.js')()
       const params = { threadId: '308445' }
-      await handlers.get('update-links-get')(null, params)
+      expect(await handlers.get('update-links-get')(null, params)).toMatchObject({ ok: true, changelogSaved: true })
       await close()
       dbModule.initializeDatabase(dataDir)
       fresh('../electron/ipc/updateLinks.js')()
@@ -205,6 +205,22 @@ describe('f95 challenge fallback', () => {
     ])
     expect(results.map(result => result.changelog)).toEqual(['Shared', 'Shared'])
     expect(fetchThread).toHaveBeenCalledOnce()
+  })
+
+  it('reuses the saved session after the batch has read an authenticated thread', async () => {
+    const { accountStub } = installStubs()
+    const updateLinks = fresh('../electron/ipc/updateLinks.js')
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => f95page('true', bodyWithMega) })))
+    expect(await updateLinks.getUpdateLinks('308445')).toMatchObject({ ok: true })
+    expect(await updateLinks.getUpdateLinks('308446', { force: true, reuseSession: true })).toMatchObject({ ok: true })
+    expect(accountStub.ensureFreshCookies).toHaveBeenCalledOnce()
+  })
+
+  it('signals F95 rate limiting so a library refresh can stop', async () => {
+    installStubs()
+    const updateLinks = fresh('../electron/ipc/updateLinks.js')
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 429 })))
+    await expect(updateLinks.getUpdateLinks('308445')).rejects.toMatchObject({ code: 'RATE_LIMITED' })
   })
 
   it('loads the thread in a window when the headless fetch is challenged', async () => {

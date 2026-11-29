@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { test, expect, afterEach, beforeEach, vi } from 'vitest'
-import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, cleanup, fireEvent, waitFor } from '@testing-library/react'
 
 import LibraryUpdateModal from '../src/components/ui/LibraryUpdateModal.jsx'
 import UpdateAllSession from '../src/components/downloads/UpdateAllSession.jsx'
@@ -30,6 +30,7 @@ beforeEach(() => {
   window.electronAPI = {
     updateLinksGet: vi.fn().mockResolvedValue({ ok: true, links: [], threadId: 1 }),
     openExternalUrl: vi.fn(),
+    getGames: vi.fn().mockResolvedValue([]),
   }
 })
 
@@ -55,6 +56,67 @@ test('the chooser reports each choice by id', () => {
 
   fireEvent.click(screen.getByText('Refresh library metadata').closest('button'))
   expect(onChoose).toHaveBeenCalledWith('metadata')
+})
+
+test('the chooser refreshes every distinct F95 thread even when no game needs an update', async () => {
+  const onChoose = vi.fn()
+  window.electronAPI.updateLinksGet
+    .mockResolvedValueOnce({ ok: true, changelog: 'Fixed saves', changelogSaved: true })
+    .mockResolvedValueOnce({ ok: true, changelog: '', changelogSaved: true })
+    .mockResolvedValueOnce({ ok: true, changelog: 'New', changelogSaved: false })
+  vi.useFakeTimers()
+  try {
+    window.electronAPI.getGames.mockResolvedValueOnce([
+      { f95_id: 42, isUpdateAvailable: false },
+      { f95Id: '42', isUpdateAvailable: false },
+      { f95_id: 73, isUpdateAvailable: false, hasInstalledVersion: false },
+      { f95_id: 99, isUpdateAvailable: false },
+      { title: 'Manual game' },
+    ])
+    render(<LibraryUpdateModal open updateCount={0} onChoose={onChoose} onClose={() => {}} />)
+    expect(screen.getByText('Update all games').closest('button').disabled).toBe(true)
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Refresh F95 changelogs/ })) })
+    expect(window.electronAPI.getGames).toHaveBeenCalledExactlyOnceWith({ includeUninstalled: true, options: { skipPathValidation: true } })
+    expect(window.electronAPI.updateLinksGet).toHaveBeenCalledTimes(1)
+    await act(async () => { await vi.runAllTimersAsync() })
+
+    expect(window.electronAPI.updateLinksGet.mock.calls).toEqual([
+      [{ threadId: '42', force: true, reuseSession: false }],
+      [{ threadId: '73', force: true, reuseSession: true }],
+      [{ threadId: '99', force: true, reuseSession: true }],
+    ])
+    expect(screen.getByRole('status').textContent).toContain('3/3 checked')
+    expect(screen.getByRole('status').textContent).toContain('1 saved · 1 without changelog · 1 failed')
+    expect(onChoose).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+test.each([
+  ['NO_SESSION', /sign in to F95zone/i],
+  ['RATE_LIMITED', /limiting requests/i],
+])('the changelog batch stops when F95 returns %s', async (code, message) => {
+  window.electronAPI.updateLinksGet.mockResolvedValueOnce({ ok: false, code })
+  window.electronAPI.getGames.mockResolvedValueOnce([game(1, 'Alpha'), game(2, 'Beta')])
+  render(<LibraryUpdateModal open onClose={() => {}} />)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Refresh F95 changelogs/ })) })
+  await screen.findByText(message)
+  expect(screen.getByRole('status').textContent).toContain('1/2 checked')
+  expect(window.electronAPI.updateLinksGet).toHaveBeenCalledOnce()
+})
+
+test('Stop lets the current changelog finish without starting another', async () => {
+  let finish
+  window.electronAPI.updateLinksGet.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  window.electronAPI.getGames.mockResolvedValueOnce([game(1, 'Alpha'), game(2, 'Beta')])
+  render(<LibraryUpdateModal open onClose={() => {}} />)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Refresh F95 changelogs/ })) })
+  fireEvent.click(screen.getByRole('button', { name: 'Stop after current' }))
+  await act(async () => { finish({ ok: true, changelog: 'Saved', changelogSaved: true }) })
+  expect(screen.getByRole('status').textContent).toContain('1/2 checked')
+  expect(screen.getByRole('status').textContent).toContain('Stopped.')
+  expect(window.electronAPI.updateLinksGet).toHaveBeenCalledOnce()
 })
 
 test('the run prints its position and how many are left', async () => {
