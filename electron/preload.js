@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     return [];
   },
   addGame: (game) => ipcRenderer.invoke("add-game", game),
+  clearLastTracked: () => ipcRenderer.invoke("clear-last-tracked"),
   getGame: (id) => {
     console.log("Invoking getGame for recordId:", id);
     return ipcRenderer.invoke("get-game", id);
@@ -82,6 +83,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("navigate-history", handler);
     return () => ipcRenderer.removeListener("navigate-history", handler);
   },
+  quitApp: () => ipcRenderer.invoke("quit-app"),
   selectFile: () => {
     console.log("Invoking selectFile");
     return ipcRenderer.invoke("select-file");
@@ -98,6 +100,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
     const handler = () => cb()
     ipcRenderer.on("start-settings-tour", handler)
     return () => ipcRenderer.removeListener("start-settings-tour", handler)
+  },
+  onSettingsTab: (callback) => {
+    const handler = (event, tab) => callback(tab)
+    ipcRenderer.on("settings-tab", handler)
+    return () => ipcRenderer.removeListener("settings-tab", handler)
   },
   openImporter: (source) => {
     console.log(`Invoking openImporter with source: ${source}`);
@@ -222,8 +229,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   openGameFolder: (data) => ipcRenderer.invoke("open-game-folder", data),
   openGameImageFolder: (recordId) =>
     ipcRenderer.invoke("open-game-image-folder", recordId),
-  openGameProperties: (recordId) =>
-    ipcRenderer.invoke("open-game-properties", recordId),
+  openGameProperties: (recordId, tab) =>
+    ipcRenderer.invoke("open-game-properties", recordId, tab),
   setGameFavorite: (recordId, isFavorite) =>
     ipcRenderer.invoke("set-game-favorite", { recordId, isFavorite }),
   setGamePlaystate: (recordId, playstate) =>
@@ -307,6 +314,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     console.log("Invoking addCustomPreviewFromUrl for recordId:", recordId, "url:", url);
     return ipcRenderer.invoke("add-custom-preview-from-url", { recordId, id, url });
   },
+  pasteImageFromClipboard: (recordId, id) => ipcRenderer.invoke("paste-image-from-clipboard", { recordId, id }),
   onCustomMediaProgress: (callback) => {
     ipcRenderer.on("custom-media-progress", (event, data) => callback(data));
   },
@@ -358,6 +366,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
   onAppearanceChanged: (callback) => {
     ipcRenderer.on("appearance-changed", (event, appearance) => callback(appearance));
     return () => ipcRenderer.removeAllListeners("appearance-changed");
+  },
+  onShortcutsChanged: (callback) => {
+    const handler = (event, bindings) => callback(bindings);
+    ipcRenderer.on("shortcuts-changed", handler);
+    return () => ipcRenderer.removeListener("shortcuts-changed", handler);
   },
   // Theme Builder live preview — see electron/ipc/themes.js. Sent only
   // while a Theme Builder window is open, to every OTHER window, as the
@@ -486,6 +499,11 @@ contextBridge.exposeInMainWorld("electronAPI", {
     const handler = (event, payload) => callback(payload);
     ipcRenderer.on("blacklist-updated", handler);
     return () => ipcRenderer.removeListener("blacklist-updated", handler);
+  },
+  onLastTrackedCleared: (callback) => {
+    const handler = (event, payload) => callback(payload);
+    ipcRenderer.on("last-tracked-cleared", handler);
+    return () => ipcRenderer.removeListener("last-tracked-cleared", handler);
   },
   onDbUpdateProgress: (callback) => {
     ipcRenderer.on("db-update-progress", (event, progress) =>
@@ -664,6 +682,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
       "rate-title-requested",
       "update-status",
       "appearance-changed",
+      "shortcuts-changed",
+      "settings-tab",
       "metadata-changed",
       "game-deleted",
       "library-validation-progress",
@@ -692,6 +712,12 @@ contextBridge.exposeInMainWorld("electronAPI", {
   removeGameDetailsImportProgressListener: (callback) => {
     console.log("Removing game-details-import-progress listener");
     ipcRenderer.removeListener("game-details-import-progress", callback);
+  },
+  onGameDetailsSelectTab: (callback) => {
+    ipcRenderer.on("game-details-select-tab", callback);
+  },
+  removeGameDetailsSelectTabListener: (callback) => {
+    ipcRenderer.removeListener("game-details-select-tab", callback);
   },
   startSteamScan: (params) => ipcRenderer.invoke("start-steam-scan", params),
   selectSteamDirectory: () => {

@@ -100,9 +100,10 @@ const {
   addAtlasMapping, getAtlasData, getImportRecordStatus, insertJsonData,
   recomputeNormalizedTitles,
 } = require('./db/atlas')
-const { getCatalogIndexStatus, rebuildCatalogIndex } = require('./db/catalogIndex')
-const { isWriteLockBusy, activeWriteLockLabel } = require('./db/writeLock')
+const { bootstrapLastSeenWatermarks } = require('./db/catalogIndex')
+const { runBackgroundCatalogIndexRebuild } = require('./db/catalogIndexBackground')
 const { buildDefaultConfig, mergeWithDefaults } = require('./config/configSchema')
+const { setRuntimeConfig } = require('./config/runtimeConfig')
 // Shared across main.js, ipc/importer.js and ipc/games.js. Was a local Map here
 // passed through ctx, which module-level functions in importer.js could not
 // see -- see library/recentlyDeleted.js for what that cost.
@@ -1536,11 +1537,16 @@ function createWindow() {
 
 function createSettingsWindow(options = {}) {
   const wantTour = options && options.tour === true
+  // IPC options are caller-supplied; only a non-empty string names a tab.
+  const tab = typeof options?.tab === 'string' && options.tab ? options.tab : null
   if (settingsWindow && !settingsWindow.isDestroyed()) {
     focusWindow(settingsWindow)
     // If the window already exists and a tour was requested, tell it to start.
     if (wantTour) {
       try { settingsWindow.webContents.send('start-settings-tour') } catch { /* ignore */ }
+    }
+    if (tab) {
+      try { settingsWindow.webContents.send('settings-tab', tab) } catch { /* ignore */ }
     }
     return
   }
@@ -1563,11 +1569,14 @@ function createSettingsWindow(options = {}) {
   }, { centerOnMain: true })
   settingsWindow = new BrowserWindow(windowState.options)
   registerWindowBoundsPersistence('settings', settingsWindow, windowState)
-  const tourQuery = wantTour ? '?tour=1' : ''
+  const queryParts = []
+  if (wantTour) queryParts.push('tour=1')
+  if (tab) queryParts.push(`tab=${encodeURIComponent(tab)}`)
+  const queryString = queryParts.length ? `?${queryParts.join('&')}` : ''
   if (VITE_DEV_SERVER_URL) {
-    settingsWindow.loadURL(VITE_DEV_SERVER_URL + '/settings.html' + tourQuery)
+    settingsWindow.loadURL(VITE_DEV_SERVER_URL + '/settings.html' + queryString)
   } else {
-    settingsWindow.loadFile(path.join(__dirname, '../dist/renderer/settings.html'), tourQuery ? { search: tourQuery } : undefined)
+    settingsWindow.loadFile(path.join(__dirname, '../dist/renderer/settings.html'), queryString ? { search: queryString } : undefined)
   }
   if (appConfig?.Interface?.showDebugConsole) {
     settingsWindow.webContents.openDevTools()
@@ -1790,11 +1799,20 @@ function createImporterWindow(source = 'atlas') {
   importerWindow.on('closed', () => { importerWindow = null })
 }
 
-function createGameDetailsWindow(recordId) {
+function createGameDetailsWindow(recordId, tab) {
   const existingWindow = BrowserWindow.getAllWindows().find((win) => (
     !win.isDestroyed() && gameDetailsRecordMap.get(win.webContents.id) === recordId
   ))
   if (existingWindow) {
+    if (tab) {
+      const selectTab = () => existingWindow.webContents.send('game-details-select-tab', tab)
+      // A window still loading has not registered its IPC listener yet.
+      if (existingWindow.webContents.isLoading()) {
+        existingWindow.webContents.once('did-finish-load', selectTab)
+      } else {
+        selectTab()
+      }
+    }
     focusWindow(existingWindow)
     return
   }
@@ -1816,10 +1834,16 @@ function createGameDetailsWindow(recordId) {
   const win = new BrowserWindow(windowState.options)
   registerWindowBoundsPersistence('gameDetails', win, windowState)
   gameDetailsRecordMap.set(win.webContents.id, recordId)
+  const tabQuery = tab ? `?tab=${encodeURIComponent(tab)}` : ''
   if (VITE_DEV_SERVER_URL) {
-    win.loadURL(VITE_DEV_SERVER_URL + '/gamedetails.html')
+    win.loadURL(VITE_DEV_SERVER_URL + '/gamedetails.html' + tabQuery)
   } else {
-    win.loadFile(path.join(__dirname, '../dist/renderer/gamedetails.html'))
+    win.loadFile(path.join(__dirname, '../dist/renderer/gamedetails.html'), { query: tab ? { tab } : undefined })
+  }
+  if (tab) {
+    // The URL seeds the tab; this also covers a renderer that misses the query.
+    win.webContents.once('did-finish-load', () =>
+      win.webContents.send('game-details-select-tab', tab))
   }
   if (appConfig?.Interface?.showDebugConsole) {
     win.webContents.openDevTools()
@@ -2254,6 +2278,12 @@ app.whenReady().then(async () => {
   // Initialize database
   initializeDatabase(dataDir)
 
+  // Floors the Last Seen watermarks. They read MAX(atlas_id) from atlas_data,
+  // which the index rebuild never empties.
+  bootstrapLastSeenWatermarks().catch((err) =>
+    console.warn('last-seen watermark bootstrap failed:', err?.message),
+  )
+
   // Correct any normalized_title values computed by the old SQL migration (which
   // diverged from the JS import matcher on accented/non-Latin titles, breaking
   // import-to-atlas matching for non-English-region users). Deferred so it runs
@@ -2292,6 +2322,7 @@ app.whenReady().then(async () => {
     fs.writeFileSync(configPath, ini.stringify(defaultConfig))
     nsfwConfigured = false
   }
+  setRuntimeConfig(appConfig)
 
   // Move the active banner layout out of config.ini and into its own file. It was
   // 18,421 bytes on a real config -- 89% of the whole file -- which made
@@ -2396,9 +2427,7 @@ app.whenReady().then(async () => {
     // Tier check chains off cookie refresh so it reads the updated cookies
     // (re-login resets the tier to null). A fresh cached tier is skipped
     // inside verifyLcTier (lcTierRecheckDays); re-linking forces a fresh scrape.
-    const { fetchRemoteConfig } = require('./config/remoteConfig')
     const runLcTierCheck = async () => {
-      await fetchRemoteConfig(getDefaultAppUpdateBranch(), 'lcTier.json')
       const result = await accountStore.verifyLcTier()
       logLcTierResult(result)
     }
@@ -2443,37 +2472,10 @@ app.whenReady().then(async () => {
   // sqlite connection — a single long transaction would queue the library's own
   // reads behind it and read as a freeze. Progress is streamed to the renderer so
   // Browse can show it instead of an empty grid.
-  setTimeout(async () => {
-    try {
-      // The DB update check also runs at startup. The write lock makes the two
-      // safe to overlap, but there is no point queueing every index chunk behind
-      // a long catalog sync — wait for the writer to finish first, up to a cap so
-      // a stuck sync can never block the build forever.
-      for (let waited = 0; isWriteLockBusy() && waited < 120000; waited += 1000) {
-        if (waited === 0) {
-          console.log(`catalog_index build waiting for ${activeWriteLockLabel() || 'another writer'}…`)
-        }
-        await new Promise((r) => setTimeout(r, 1000))
-      }
-      const status = await getCatalogIndexStatus()
-      if (status.ready) {
-        console.log(`catalog_index ready: ${status.rowCount} entries`)
-        return
-      }
-      console.log(
-        `catalog_index needs building (version ${status.version} -> ${status.expectedVersion}` +
-        `${status.stale ? `, stale: ${status.staleReason}` : ''}); building in background`,
-      )
-      await rebuildCatalogIndex({
-        onProgress: (payload) => {
-          BrowserWindow.getAllWindows().forEach((win) => {
-            if (!win.isDestroyed()) win.webContents.send('catalog-index-progress', payload)
-          })
-        },
-      })
-    } catch (err) {
+  setTimeout(() => {
+    runBackgroundCatalogIndexRebuild().catch((err) => {
       console.error('Background catalog index build failed:', err?.message || err)
-    }
+    })
   }, 1500)
 
   const ctx = buildCtx()
@@ -2484,7 +2486,9 @@ app.whenReady().then(async () => {
   Object.defineProperty(ctx, 'importerWindow', { get: () => importerWindow })
   Object.defineProperty(ctx, 'appConfig', {
     get: () => appConfig,
-    set: (v) => { appConfig = v },
+    // IPC saves assign through this setter, so the runtime snapshot used by
+    // the catalog query builders must follow every write, not just app startup.
+    set: (v) => { appConfig = v; setRuntimeConfig(v) },
   })
   // ipc/extension.js has always called ctx.getConfig() and ctx.saveSettings(),
   // but neither was ever on ctx -- so save-extension-settings threw and the
@@ -2494,6 +2498,7 @@ app.whenReady().then(async () => {
   Object.defineProperty(ctx, 'saveSettings', {
     value: (newConfig) => {
       appConfig = newConfig
+      setRuntimeConfig(appConfig)
       writeConfigSafely()
       return appConfig
     },

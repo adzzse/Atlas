@@ -46,7 +46,6 @@ const defaultSavedFilterState = {
   excludedTags: [],
   sort: 'name',
   sortDirection: 'asc',
-  dateLimit: 0,
   dateField: 'none',
   dateRange: 'any',
   dateFrom: '',
@@ -104,8 +103,9 @@ const normalizeSavedFilterState = (filters = {}) => {
       : LEGACY_SEARCH_TYPE_FIELDS[merged.type],
   )
   merged.sort = String(merged.sort || 'name')
+  if (merged.sort === 'date') merged.sort = 'newRelease'
   merged.sortDirection = merged.sortDirection === 'desc' ? 'desc' : 'asc'
-  merged.dateField = ['none', 'dateAdded', 'releaseDate', 'lastInstalled', 'lastPlayed', 'latestUpdate', 'threadPublished', 'wishlistAdded'].includes(merged.dateField)
+  merged.dateField = ['none', 'dateAdded', 'lastInstalled', 'lastPlayed', 'latestUpdate', 'threadPublished', 'wishlistAdded'].includes(merged.dateField)
     ? merged.dateField
     : 'none'
   merged.dateRange = ['any', '7d', '30d', '90d', 'year', 'custom'].includes(merged.dateRange)
@@ -153,8 +153,6 @@ const normalizeSavedFilterState = (filters = {}) => {
   }
   if (merged.installState === 'installed') merged.includeUninstalled = false
   if (['all', 'uninstalled'].includes(merged.installState)) merged.includeUninstalled = true
-  const dateLimit = Number(merged.dateLimit)
-  merged.dateLimit = Number.isFinite(dateLimit) && dateLimit > 0 ? dateLimit : 0
   return merged
 }
 
@@ -215,6 +213,7 @@ module.exports = function registerSettingsHandlers(ctx) {
       const previousAppearance = ctx.appConfig?.Appearance
       const previousInterface = ctx.appConfig?.Interface
       const previousMetadata = ctx.appConfig?.Metadata
+      const previousBindings = ctx.appConfig?.Shortcuts?.bindings
       // Merge over the live config rather than replacing it outright. Every
       // renderer save path spreads the whole object it got from getConfig(), so
       // a single missing section used to wipe that section from disk. Even with
@@ -261,6 +260,17 @@ module.exports = function registerSettingsHandlers(ctx) {
       if (appearanceChanged && nextAppearance) {
         BrowserWindow.getAllWindows().forEach((win) => {
           if (!win.isDestroyed()) win.webContents.send('appearance-changed', nextAppearance)
+        })
+      }
+
+      // Bindings live in renderer state after launch, so a save would otherwise
+      // only take effect on restart. Send the persisted string so every window
+      // can rebuild its shortcut index. The empty default picks up the shipped
+      // bindings; an object with emptied rows is an explicit clear.
+      const nextBindings = nextSettings?.Shortcuts?.bindings
+      if (previousBindings !== nextBindings) {
+        BrowserWindow.getAllWindows().forEach((win) => {
+          if (!win.isDestroyed()) win.webContents.send('shortcuts-changed', nextBindings)
         })
       }
 

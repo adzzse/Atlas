@@ -10,7 +10,7 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 
 ### Fixed
 - Mouse Back/Forward buttons now work over the main window's web content, where Chromium delivers side-button mouse events without an app command.
-- Fork builds fetch the nightly site-scraping config while keeping the personal binary update feed.
+- LewdCorner tier detection uses the bundled site configuration. The personal binary update feed is unchanged.
 - Detail-page partial media refresh warnings use the in-app dialog while keeping failure details, and Escape cannot leave the page through an open confirmation.
 - Window controls now target their requesting window, the extension's Show Atlas action resolves the live main window, and maximize/restore icons resync from native state after renderer reloads.
 - Restoring from tray now explicitly shows the window even when native restore already reports it visible, restoring renderer input, resize layout and caption controls.
@@ -23,35 +23,61 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 
 ### Added
 - Category fields in the Banner Editor can show only visual novels, displaying VN/Visual Novel as VN and hiding other categories without changing game metadata.
-- Mouse Back/Forward buttons now navigate through the main window's view history, retaining filters and leaving open dialogs in place.
+- The main window's Back/Forward shortcuts share one history. Side buttons respect custom bindings, restore filters, and leave open dialogs in place.
 - Notification center in both header layouts shows full details and actions, with individual/all-read controls and the latest 100 notifications retained across restarts. Popup expiry or dismissal no longer loses the message.
 - Optional Minimize to tray keeps Atlas and its background tasks running, with Open Atlas/Exit tray actions and paused hidden-window videos. Closing Atlas still exits.
 - Collections can opt into creator folders for future installs/imports. Install and import forms can select a collection and preview the destination; other games keep the configured library structure.
 - Collections can now hide their member games from the main Library through a right-click checkbox. Hidden members remain installed and still appear when any containing collection is opened.
 
-## 0.9.5-nightly.524
+## 0.9.16-nightly.526
+
+- **feat(downloads)**: newest-first queue, collapsible sections and drag reorder.
+- **feat(shortcuts)**: configurable bindings with defaults for views, search, sidebars and Settings.
+- **feat(navigation)**: Back and Forward view history, plus a Downloads view in the side rail.
+- **changed(navigation)**: reordered side rail, sticky active bar and 300px game list.
+- **feat(shortcuts)**: Settings shortcuts switch tabs in an open Settings window.
+- **feat(settings)**: game list and filter sidebar visibility persist across views and restarts.
+- **changed(themes)**: accent strip follows the active theme's setting.
+- **fix(media)**: show all linked Steam trailers and merge season previews on installed titles.
+- **changed(media)**: block media, downloads and catalog links from games+ titles. Add a option gate in accounts for games+ browsing.
+- **changed(edit)**: Allow edit external links in Game Details as well as Edit Details -> Mappings
+- **feat(media)**: revise media upload panel UI in Media Tab & support batch upload urls
+- **feat(media)**: support paste from clipboard media upload & its shortcut
+
+## 0.9.15-nightly.525
+
+- **changed**: The "Release Date" sort and the "Recently released" saved filter are replaced by a single "New Releases" sort in Browse and Library. It orders titles by when they appeared in the Atlas catalog, which doesn't get rewritten.
+- **feat**: New "Only new tiles" filter in the sidebar (Browse and Library):
+  - **Since last startup**: titles that entered the catalog since you last opened the client
+  - **Since last tracked**: titles that entered the catalog since you last pressed "Clear last tracked"
+- **feat**: After a full catalog update, the game index rebuilds in the background and the library refreshes when it finishes, instead of waiting for the next launch.
+- **feat**: Settings > Database shows the index rebuilding state while a background rebuild is running, and the Rebuild button stays disabled until it finishes.
+- **fix**: A failed background index rebuild no longer leaves Browse stuck on the "building" state; the progress UI clears and the index stays stale for the next launch.
+- **fix**: Schema setup no longer aborts the whole process when a single index statement fails.
+
+## 0.9.15-nightly.524
 
 - **fix**: F95 captcha detection now looks for the hCaptcha container the gate page owns. The old check read inside hCaptcha's iframe, which a page script cannot reach. It never fired.
 - **fix**: after the resolver hands the window over for a captcha, a failed-check reload no longer restarts the auto-clicking, and the resolver window no longer opens a DevTools console over the page.
 - **feat**: New "Do not auto-resolve masked link" toggle in Settings > Accounts, right below "Do not hide resolve window". When on, the resolver opens the window and leaves every click to you, with a 5-minute window to finish.
 
-## 0.9.5-nightly.523
+## 0.9.15-nightly.523
 
 - **fix**: F95 download gate no longer auto-clicks when a captcha is present. The window opens so you can solve it, with a 5-minute window to do so.
 
-## 0.9.5-nightly.522
+## 0.9.15-nightly.522
 
 - **feat**: New "Do not hide resolve window" toggle in Settings > Accounts. When on, the resolve window stays open so you can watch it and step in if it stalls.
 - **changed**: Stuck link resolves now time out in 2 minutes instead of 5.
 
-## 0.9.5-nightly.521
+## 0.9.15-nightly.521
 - **enhancement**: improve LewdCorner account membership checking stability.
 
-## 0.9.5-nightly.520
+## 0.9.15-nightly.520
 
 - **fix**: LewdCorner account check regex change due to site change (#474).
 
-## 0.9.5-nightly.519
+## 0.9.15-nightly.519
 
 - **fix**: F95 or LewdCorner previews now display correctly in Download mode when F95/LC is set as the priority source. We previously add a new table for f95zone/LC screens for both Stream and Download modes (seem to be empty), but only Stream mode had a fallback to the old screen data when the new data is empty — Download mode does not and will fail f95/LC and fallback to Steam instead -> this change will fix this behavior (#467).
 - **fix**: LewdCorner account check regex change due to site change (#469).

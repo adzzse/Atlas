@@ -6,17 +6,29 @@ import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
 import { useState } from 'react'
-import { useMouseNavigation } from '../src/hooks/useMouseNavigation.js'
+import { useMouseShortcuts } from '../src/hooks/useMouseShortcuts.js'
+import { useViewHistory } from '../src/hooks/useViewHistory.js'
+import { buildShortcutIndex, readBindings } from '../src/lib/keyboardShortcuts.js'
 import PreviewLightbox from '../src/components/detail/page/PreviewLightbox.jsx'
 
 afterEach(() => {
   cleanup()
   document.body.innerHTML = ''
   delete window.electronAPI
+  sessionStorage.clear()
+})
+
+// Keep the same page identities as App without its unrelated IPC setup.
+const snapshot = (view) => ({
+  ...view,
+  view: view.key.startsWith('game:') ? 'detail' : view.key,
+  game: view.key.startsWith('game:') ? { id: view.key } : null,
+  collectionId: null,
+  savedFilterId: '',
 })
 
 // Run the real preload so native commands exercise the same subscription as Atlas.
-const setup = () => {
+const setup = (index = buildShortcutIndex(readBindings({}))) => {
   const ipcRenderer = new EventEmitter()
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../electron/preload.js'), 'utf8'), {
     require: () => ({ ipcRenderer, contextBridge: { exposeInMainWorld: (name, api) => {
@@ -25,14 +37,18 @@ const setup = () => {
     process: { platform: 'win32' }, console,
   })
   const hook = renderHook(() => {
-    const [view, setView] = useState({ key: 'library', filters: { text: '' } })
-    useMouseNavigation(view.key, view, setView)
+    const [view, setView] = useState(() => snapshot({ key: 'library', filters: { text: '' } }))
+    const { handleGoBack, handleGoForward } = useViewHistory(view, setView)
+    useMouseShortcuts(index, (actionId) => {
+      if (actionId === 'navigateBack') handleGoBack()
+      if (actionId === 'navigateForward') handleGoForward()
+    })
     return { view, setView }
   })
   return {
     ...hook,
     ipcRenderer,
-    open: (view) => act(() => hook.result.current.setView(view)),
+    open: (view) => act(() => hook.result.current.setView(snapshot(view))),
     command: (direction) => act(() => ipcRenderer.emit('navigate-history', {}, direction)),
   }
 }
@@ -100,6 +116,25 @@ describe('mouse navigation history', () => {
     ipcRenderer.emit('navigate-history', {}, 'back')
     expect(other).toHaveBeenCalledExactlyOnceWith('back')
     expect(ipcRenderer.listenerCount('navigate-history')).toBe(1)
+  })
+
+  it('uses the configured binding for native and DOM side buttons', () => {
+    const { result, open, command } = setup({ Mouse3: 'navigateForward', Mouse4: 'navigateBack' })
+    open({ key: 'downloads' })
+    command('forward')
+    expect(result.current.view.key).toBe('library')
+
+    const event = new MouseEvent('mousedown', { button: 3, cancelable: true })
+    act(() => window.dispatchEvent(event))
+    expect(event.defaultPrevented).toBe(true)
+    expect(result.current.view.key).toBe('downloads')
+  })
+
+  it('does not navigate on an unbound native side button', () => {
+    const { result, open, command } = setup({})
+    open({ key: 'downloads' })
+    command('back')
+    expect(result.current.view.key).toBe('downloads')
   })
 
   it('keeps the actual media lightbox open instead of leaving the detail page', () => {
@@ -177,39 +212,22 @@ it.each([null, { record_id: 2, title: 'Second' }])('ignores a stale game fetch a
   expect(selectedGame).toEqual(destination)
 })
 
-// Exercise App's restore path as well as the history hook, without mounting unrelated IPC-heavy views.
-it.each([
-  { libraryMode: 'local', libraryView: 'grid', activeSavedFilterId: '' },
-  { libraryMode: 'local', libraryView: 'grid', activeSavedFilterId: 'builtin-favorites' },
-  { libraryMode: 'local', libraryView: 'collections', activeSavedFilterId: '' },
-  { libraryMode: 'local', libraryView: 'downloads', activeSavedFilterId: '' },
-  { libraryMode: 'wishlist', libraryView: 'grid', activeSavedFilterId: '' },
-  { libraryMode: 'catalog', libraryView: 'grid', activeSavedFilterId: '' },
-])('restores the destination and filters for $libraryMode/$libraryView/$activeSavedFilterId', (destination) => {
+it('clears a restored local detail when its record was deleted', async () => {
   const source = fs.readFileSync(path.join(__dirname, '../src/App.jsx'), 'utf8')
-  const prefix = 'const restoreNavigation = useCallback('
+  const prefix = 'const selectGame = useCallback('
   const start = source.indexOf(prefix) + prefix.length
-  const callback = source.slice(start, source.indexOf(', [browseAvailable, gamesByRecordId', start))
-  const setters = Object.fromEntries([
-    'setLibraryMode', 'setLibraryView', 'setSidebarMode', 'setActiveSavedFilterId',
-    'setShowSearchSidebar', 'handleFilterChange', 'setSelectedGame', 'selectGame',
-  ].map((name) => [name, vi.fn()]))
-  const game = { record_id: 1, title: 'Latest library record' }
-  const restore = vm.runInNewContext(`(${callback})`, {
-    ...setters, browseAvailable: true, gamesByRecordId: new Map([[1, game]]),
-    normalizeSidePanelMode: (mode) => mode,
-    pendingLibraryScrollTopRestoreRef: { current: null }, libraryScrollTopRef: { current: 250 },
+  const callback = source.slice(start, source.indexOf(', [wishlistIdentityKeys])', start))
+  let selectedGame
+  const selectGame = vm.runInNewContext(`(${callback})`, {
+    withWishlistStates: (games) => games,
+    wishlistIdentityKeys: new Set(),
+    getWishlistIdentityKey: (game) => String(game.record_id),
+    normalizeGameForRenderer: (game) => game,
+    setSelectedGame: (next) => { selectedGame = typeof next === 'function' ? next(selectedGame) : next },
+    window: { electronAPI: { getGame: async () => null } },
+    console,
   })
-  const view = {
-    ...destination, sidebarMode: 'savedFilters', showSearchSidebar: true,
-    activeFilters: { text: 'retained search', collectionIds: ['2'] },
-    selectedGame: { record_id: 1, title: 'Outdated snapshot' },
-  }
-  restore(view)
-  expect(setters.setLibraryMode).toHaveBeenCalledWith(destination.libraryMode)
-  expect(setters.setLibraryView).toHaveBeenCalledWith(destination.libraryView)
-  expect(setters.setActiveSavedFilterId).toHaveBeenCalledWith(destination.activeSavedFilterId)
-  expect(setters.setSidebarMode).toHaveBeenCalledWith('savedFilters')
-  expect(setters.handleFilterChange).toHaveBeenCalledWith(view.activeFilters)
-  expect(setters.selectGame).toHaveBeenCalledWith(game)
+  selectGame({ record_id: 1, title: 'Deleted title' }, true)
+  await Promise.resolve()
+  expect(selectedGame).toBeNull()
 })

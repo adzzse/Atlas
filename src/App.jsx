@@ -17,6 +17,7 @@ import CollectionModal from './components/collections/CollectionModal.jsx'
 import BulkTagModal from './components/collections/BulkTagModal.jsx'
 import { buildCollectionContextMenu } from './components/collections/collectionMenu.js'
 import { useCollections, UNCATEGORIZED_ID } from './hooks/useCollections.js'
+import { useEscapeKey } from './hooks/useEscapeKey.js'
 import { retainImage } from './utils/imageRetention.js'
 import { toMediaSrc } from './utils/mediaSrc.js'
 import { releaseUrlFor } from './utils/releaseUrl.js'
@@ -34,7 +35,7 @@ import { useToast } from './components/ui/toast/ToastContext.jsx'
 import NotificationCenter from './components/ui/toast/NotificationCenter.jsx'
 import { useGames } from './hooks/useGames.js'
 import {
-  defaultFilters, filterGamesWithState, normalizeFilterState, useFilters,
+  builtInSavedFilters, defaultFilters, filterGamesWithState, normalizeFilterState, useFilters,
   setDefaultSearchFieldIds, resolveSearchFieldIds,
   makeCatalogSearch, catalogParamsKey,
 } from './hooks/useFilters.js'
@@ -42,11 +43,15 @@ import { DEFAULT_SEARCH_FIELD_IDS, normalizeSearchFieldIds } from './utils/searc
 import { resolveMetadataSearch, resolveSearchTarget } from './utils/metadataSearch.js'
 import { useAppUpdate } from './hooks/useAppUpdate.js'
 import { useWindowState } from './hooks/useWindowState.js'
-import { useMouseNavigation } from './hooks/useMouseNavigation.js'
+import { useMouseShortcuts } from './hooks/useMouseShortcuts.js'
+import { useViewHistory } from './hooks/useViewHistory.js'
 import { useTheme } from './theme/ThemeProvider.jsx'
 import { useBannerTemplate } from './theme/BannerTemplateProvider.jsx'
 import { getGameTitle, normalizeGameForRenderer } from './utils/gameDisplay.js'
 import { getWishlistIdentityKey, withWishlistStates } from './utils/wishlistIdentity.js'
+import {
+  buildWishlistPayload, canToggleWishlist, isGameInstalled,
+} from './utils/wishlistPayload.js'
 import { shouldRefetchCatalog } from './utils/wishlistRefresh.js'
 import {
   getViewSortPreference,
@@ -57,6 +62,13 @@ import {
 import { formatPercent, formatProgressNumber, sanitizePercentText } from './utils/formatPercent.js'
 import { BROWSE_MODE_ENABLED } from './features.js'
 import { watchWindowMedia } from './utils/windowMedia.js'
+import {
+  comboFromEvent, readBindings, buildShortcutIndex, settingsPageActionId,
+} from './lib/keyboardShortcuts.js'
+import { settingsIcons } from './components/settings/settingsIcons.js'
+
+const SETTINGS_PAGE_PREFIX = settingsPageActionId('')
+const visibleSettingsPages = new Set(settingsIcons.filter((item) => !item.hidden).map((item) => item.name))
 
 const debounce = (func, delay) => {
   let timeout
@@ -160,6 +172,8 @@ const App = () => {
   // always goes to the other mode. Loaded from config below.
   const [detailClickSearchMode, setDetailClickSearchMode] = useState('browse')
   const [showSearchSidebar, setShowSearchSidebar] = useState(false)
+  // A toggle before startup config resolves must win over the saved value.
+  const filterSidebarTouchedRef = useRef(false)
   const [userSavedFilters, setUserSavedFilters] = useState([])
   const [wishlistIdentityKeys, setWishlistIdentityKeys] = useState(new Set())
   const [activeSavedFilterId, setActiveSavedFilterId] = useState('')
@@ -168,6 +182,8 @@ const App = () => {
   // Bumped whenever a detail jump lands text in the search box, handing the
   // cursor over with it. Mirrors resetInputSignal above.
   const [searchFocusSignal, setSearchFocusSignal] = useState(0)
+  const [shortcutBindings, setShortcutBindings] = useState(() => readBindings({}))
+  const shortcutIndex = useMemo(() => buildShortcutIndex(shortcutBindings), [shortcutBindings])
   // Banner card dimensions for Grid sizing — derived from the same
   // resolved template BannerTemplateProvider already computed once for
   // <GameBanner> (see src/theme/BannerTemplateProvider.jsx), rather than
@@ -259,6 +275,8 @@ const App = () => {
   // the Settings toggle.
   const browseAvailableRef = useRef(browseAvailable)
   useEffect(() => { browseAvailableRef.current = browseAvailable }, [browseAvailable])
+  const libraryModeRef = useRef(libraryMode)
+  useEffect(() => { libraryModeRef.current = libraryMode }, [libraryMode])
 
   // The user's default search scope ([Search] defaultFields). Held in state only
   // so the scope picker can render "Reset to my default" and highlight it; the
@@ -296,6 +314,25 @@ const App = () => {
       .catch((err) => console.error('Failed to save side panel mode:', err))
   }, [browseAvailable])
 
+  // Filter visibility is a preference: every open and close writes it back,
+  // while Downloads and detail views only mask the derived view flag.
+  const setAndPersistFilterSidebar = useCallback((next) => {
+    filterSidebarTouchedRef.current = true
+    setShowSearchSidebar(next)
+    window.electronAPI
+      .getConfig()
+      .then((config) => {
+        window.electronAPI.saveSettings({
+          ...config,
+          Interface: {
+            ...config.Interface,
+            showFilterSidebar: next,
+          },
+        })
+      })
+      .catch((err) => console.error('Failed to save filter sidebar visibility:', err))
+  }, [])
+
   // ── Hooks ──────────────────────────────────────────────────────────────────
   const {
     games, catalogGames, wishlistGames, totalVersions, fetchGames, fetchCatalogGames,
@@ -303,7 +340,7 @@ const App = () => {
     catalogTotal, catalogLoadError, catalogIndexState,
     gamesLoading, wishlistLoading, libraryStats, libraryStatsStale,
     fetchWishlistGames, replaceGameInState,
-    removeGameFromState, refreshGame, includeUninstalledRef,
+    removeGameFromState, refreshGame, includeUninstalledRef, lastSeenRef,
   } = useGames()
 
   // ── Collections ────────────────────────────────────────────────────────────
@@ -316,11 +353,41 @@ const App = () => {
   } = useCollections({ enabled: true })
   // 'grid' is the normal library; 'collections' is the tile screen.
   const [libraryView, setLibraryView] = useState('grid')
+  // Downloads needs the full width, but hiding a panel there must not discard
+  // the visibility the user chose for the other views.
+  const showGameListInView = showGameList && libraryView !== 'downloads'
+  const showLibrarySidebarInView = showLibrarySidebar && libraryView !== 'downloads'
+  const showSearchSidebarInView = showSearchSidebar && libraryView !== 'downloads'
+
+  const {
+    activeFilters, handleFilterChange, handleResetFilters,
+    filteredGames: localFilteredGames, installedGameCount, uninstalledGameCount,
+  } = useFilters(games, includeUninstalledRef, fetchGames, setSelectedGame, {
+    collectionIdsByRecord,
+    hiddenCollectionIds,
+    initialFilters: getViewSortPreference(viewSortPreferencesRef.current, 'local'),
+  })
+  const persistViewSort = useCallback((mode, filters) => {
+    const current = getViewSortPreference(viewSortPreferencesRef.current, mode)
+    const nextPreferences = updateViewSortPreference(viewSortPreferencesRef.current, mode, filters)
+    const next = getViewSortPreference(nextPreferences, mode)
+    if (!next || (current?.sort === next.sort && current?.sortDirection === next.sortDirection)) return
+    viewSortPreferencesRef.current = saveViewSortPreferences(nextPreferences)
+  }, [])
+  const applyViewSort = useCallback((mode, filters = {}) => {
+    const savedSort = getViewSortPreference(viewSortPreferencesRef.current, mode)
+    handleFilterChange(savedSort ? { ...filters, ...savedSort } : filters)
+  }, [handleFilterChange])
+  const handleViewFilterChange = useCallback((filters) => {
+    handleFilterChange(filters)
+    persistViewSort(libraryMode, filters)
+  }, [handleFilterChange, libraryMode, persistViewSort])
   const [collectionModal, setCollectionModal] = useState(null)
   const [collectionModalBusy, setCollectionModalBusy] = useState(false)
   const [collectionModalError, setCollectionModalError] = useState('')
   const [expandedCollectionIds, setExpandedCollectionIds] = useState(() => new Set())
   const [pendingCollectionDelete, setPendingCollectionDelete] = useState(null)
+  useEscapeKey(() => setPendingCollectionDelete(null), Boolean(pendingCollectionDelete))
   const [bulkTagTarget, setBulkTagTarget] = useState(null)
   // Set when "Rate Game" is chosen from a context menu. The modal itself lives on
   // the detail page, so the grid has to navigate there and hand off a request.
@@ -335,6 +402,113 @@ const App = () => {
     for (const game of games) if (game) map.set(Number(game.record_id), game)
     return map
   }, [games])
+  const selectGame = useCallback((game, restoring = false) => {
+    const selected = withWishlistStates([game], wishlistIdentityKeys)[0] || game
+    setSelectedGame(selected)
+    if (!selected) return
+    const localRecordId = game?.isMetadataOnly ? getLocalRecordIdForCatalogRow(selected) : null
+    const recordIdToLoad = localRecordId || game?.record_id
+    if (!recordIdToLoad || (game.isMetadataOnly && !localRecordId)) {
+      if (game?.isMetadataOnly && (game.is_installed || game.isInstalled) && !localRecordId) {
+        console.warn('Installed metadata row is missing a local record id:', game)
+      }
+      return
+    }
+    window.electronAPI
+      .getGame(recordIdToLoad)
+      .then((updatedGame) => {
+        const normalizedGame = normalizeGameForRenderer(updatedGame)
+        // A metadata detail can still open when its former local record is gone.
+        if (!normalizedGame && (!restoring || game.isMetadataOnly)) return
+        setSelectedGame((current) => {
+          // A late fetch must not reopen detail after Back or replace a newer selection.
+          if (!current || current.record_id !== selected.record_id ||
+              getWishlistIdentityKey(current) !== getWishlistIdentityKey(selected)) return current
+          if (!normalizedGame) return null
+          return localRecordId
+            ? {
+                ...normalizedGame,
+                isWishlisted: selected.isWishlisted === true,
+                atlas_id: normalizedGame.atlas_id ?? selected.atlas_id,
+                f95_id: normalizedGame.f95_id ?? selected.f95_id,
+                lc_id: normalizedGame.lc_id ?? selected.lc_id,
+                steam_id: normalizedGame.steam_id ?? selected.steam_id,
+              }
+            : (withWishlistStates([normalizedGame], wishlistIdentityKeys)[0] || normalizedGame)
+        })
+      })
+      .catch((error) =>
+        console.error(`Failed to refresh selected game ${recordIdToLoad}:`, error)
+      )
+  }, [wishlistIdentityKeys])
+
+  // Replay view state directly so opening a page again does not reset its filters.
+  const applySnapshot = useCallback((snapshot, canBrowse = browseAvailableRef.current, savedFilters = userSavedFilters) => {
+    // Older detail snapshots lack the origin mode. Wishlist rows carry their
+    // own id, while other metadata-only rows must still pass the Browse gate.
+    let targetMode = snapshot.mode
+    if (!targetMode) {
+      const metadataDetail = snapshot.view === 'detail' && snapshot.game?.isMetadataOnly
+      if (snapshot.view === 'wishlist' || (metadataDetail && snapshot.game.wishlist_id)) targetMode = 'wishlist'
+      else if (snapshot.view === 'browse' || metadataDetail) targetMode = 'catalog'
+      else targetMode = 'local'
+    }
+    const blocked = targetMode === 'catalog' && !canBrowse
+    const mode = blocked ? 'local' : targetMode
+    const view = snapshot.view === 'downloads' || snapshot.view === 'collections' ? snapshot.view : 'grid'
+    setLibraryMode(mode)
+    setLibraryView(blocked || (view === 'collections' && snapshot.collectionId) ? 'grid' : view)
+
+    // A reload enters Wishlist without going through its sidebar action.
+    if (mode === 'wishlist' && libraryModeRef.current !== 'wishlist') fetchWishlistGames()
+
+    const savedFilterId = blocked ? '' : snapshot.savedFilterId || ''
+    setActiveSavedFilterId(savedFilterId)
+    if (snapshot.filters && !blocked) {
+      handleFilterChange(snapshot.filters)
+    } else {
+      const savedFilter = [...builtInSavedFilters, ...savedFilters].find((filter) => filter.id === savedFilterId)
+      applyViewSort(mode, {
+        ...defaultFilters,
+        ...savedFilter?.filters,
+        collectionIds: savedFilter?.filters?.collectionIds ?? (!blocked && snapshot.collectionId ? [snapshot.collectionId] : []),
+      })
+    }
+
+    pendingLibraryScrollTopRestoreRef.current = libraryScrollTopRef.current || 0
+    const game = snapshot.game
+    if (blocked || snapshot.view !== 'detail' || !game) {
+      setSelectedGame(null)
+    } else {
+      // A filtered library list can omit records that still exist. Let the
+      // record lookup confirm deletion while rehydrating the restored detail.
+      const restored = game.isMetadataOnly ? game : gamesByRecordId.get(Number(game.record_id)) ?? game
+      selectGame(restored, true)
+    }
+  }, [applyViewSort, fetchWishlistGames, gamesByRecordId, handleFilterChange, selectGame, userSavedFilters])
+
+  const navigationSnapshot = useMemo(() => {
+    const collectionId = activeFilters.collectionIds?.[0] ?? null
+    const recordId = selectedGame?.isMetadataOnly ? getLocalRecordIdForCatalogRow(selectedGame) : selectedGame?.record_id
+    let view = libraryView
+    if (selectedGame) view = 'detail'
+    else if (libraryView === 'grid') {
+      if (libraryMode === 'catalog') view = 'browse'
+      else if (libraryMode === 'wishlist') view = 'wishlist'
+      else view = activeSavedFilterId === 'builtin-favorites' ? 'favorites' : 'library'
+    }
+    return {
+      view,
+      game: selectedGame,
+      detailKey: selectedGame ? (recordId ? `record:${recordId}` : getWishlistIdentityKey(selectedGame)) : undefined,
+      mode: libraryMode,
+      savedFilterId: activeSavedFilterId,
+      collectionId: libraryView === 'grid' ? collectionId : null,
+      filters: activeFilters,
+    }
+  }, [activeFilters, activeSavedFilterId, libraryMode, libraryView, selectedGame])
+  const { restoreOnBoot, handleGoBack, handleGoForward } = useViewHistory(navigationSnapshot, applySnapshot)
+
   // Which records the bulk dialog will touch, and the tags already present
   // across them. The "remove" field suggests from the latter rather than the
   // whole library, since library-wide tags mostly cannot be removed here.
@@ -361,29 +535,6 @@ const App = () => {
     return [...seen.values()].sort((a, b) => a.localeCompare(b))
   }, [bulkTagRecordIds, gamesByRecordId])
 
-  const {
-    activeFilters, handleFilterChange, handleResetFilters,
-    filteredGames: localFilteredGames, installedGameCount, uninstalledGameCount,
-  } = useFilters(games, includeUninstalledRef, fetchGames, setSelectedGame, {
-    collectionIdsByRecord,
-    hiddenCollectionIds,
-    initialFilters: getViewSortPreference(viewSortPreferencesRef.current, 'local'),
-  })
-  const persistViewSort = useCallback((mode, filters) => {
-    const current = getViewSortPreference(viewSortPreferencesRef.current, mode)
-    const nextPreferences = updateViewSortPreference(viewSortPreferencesRef.current, mode, filters)
-    const next = getViewSortPreference(nextPreferences, mode)
-    if (!next || (current?.sort === next.sort && current?.sortDirection === next.sortDirection)) return
-    viewSortPreferencesRef.current = saveViewSortPreferences(nextPreferences)
-  }, [])
-  const applyViewSort = useCallback((mode, filters = {}) => {
-    const savedSort = getViewSortPreference(viewSortPreferencesRef.current, mode)
-    handleFilterChange(savedSort ? { ...filters, ...savedSort } : filters)
-  }, [handleFilterChange])
-  const handleViewFilterChange = useCallback((filters) => {
-    handleFilterChange(filters)
-    persistViewSort(libraryMode, filters)
-  }, [handleFilterChange, libraryMode, persistViewSort])
   const catalogWithWishlist = useMemo(
     () => withWishlistStates(catalogGames, wishlistIdentityKeys),
     [catalogGames, wishlistIdentityKeys],
@@ -467,9 +618,11 @@ const App = () => {
   // count come from two separate queries, so a membership change makes them
   // disagree for real until the re-count lands — and "reports 1 game, none
   // returned" is exactly what deleting your last game looks like mid-flight.
+  // A Last Seen mode narrows the returned list but not the raw count, so an empty
+  // list is expected there. The cost: a failed fetch under a mode stays silent.
   const libraryLoadMismatch =
     libraryMode === 'local' && !gamesLoading && !libraryStatsStale
-    && games.length === 0 && expectedLibraryCount > 0
+    && games.length === 0 && expectedLibraryCount > 0 && !activeFilters?.lastSeen
   // Distinguishes "your filters match nothing" from "you have no games", which
   // the single 'No games available' string used to conflate.
   const hasActiveLibraryFilters = Boolean(
@@ -478,7 +631,8 @@ const App = () => {
     (activeFilters?.tags?.length || 0) > 0 ||
     (activeFilters?.category?.length || 0) > 0 ||
     (activeFilters?.engine?.length || 0) > 0 ||
-    (activeFilters?.status?.length || 0) > 0,
+    (activeFilters?.status?.length || 0) > 0 ||
+    activeFilters?.lastSeen,
   )
   // The collection currently being viewed, if the filter holds exactly one.
   const activeCollection =
@@ -692,15 +846,20 @@ const App = () => {
     setSelectedGame(null)
   }, [])
 
+  // A detail page sits on top of the view that opened it, so step back there
+  // first. Closing without a history entry would leave Forward with nothing
+  // to return to.
+  const handleDetailBack = useCallback(() => {
+    if (handleGoBack()) return
+    goBackToLibrary()
+  }, [handleGoBack, goBackToLibrary])
+
   const goHome = useCallback(() => {
     setLibraryMode('local')
     setLibraryView('grid')
     // Inlined rather than calling clearCollectionFilter(), which is declared
     // further down. Restore Library's own sort instead of inheriting Wishlist.
     applyViewSort('local', activeSavedFilterId ? defaultFilters : { collectionIds: [] })
-    if (sidebarMode === SIDE_PANEL_MODES.CATALOG || sidebarMode === SIDE_PANEL_MODES.WISHLIST) {
-      setAndPersistSidePanelMode(SIDE_PANEL_MODES.HIDDEN)
-    }
     // If a built-in/saved filter is applied (e.g. Favorites, which is a
     // filtered local view rather than its own libraryMode), clear it and
     // reset to the default library — otherwise "go home"/Library would
@@ -710,7 +869,7 @@ const App = () => {
       setActiveSavedFilterId('')
     }
     goBackToLibrary()
-  }, [goBackToLibrary, setAndPersistSidePanelMode, sidebarMode, activeSavedFilterId, applyViewSort])
+  }, [goBackToLibrary, activeSavedFilterId, applyViewSort])
 
 
   // ── Collection handlers ────────────────────────────────────────────────────
@@ -901,45 +1060,6 @@ const App = () => {
     window.electronAPI.runContextAction?.(data)
   }, [toast])
 
-  const selectGame = useCallback((game) => {
-    setShowSearchSidebar(false)
-    const selected = withWishlistStates([game], wishlistIdentityKeys)[0] || game
-    setSelectedGame(selected)
-    const localRecordId = game?.isMetadataOnly ? getLocalRecordIdForCatalogRow(selected) : null
-    const recordIdToLoad = localRecordId || game?.record_id
-    if (!recordIdToLoad || (game.isMetadataOnly && !localRecordId)) {
-      if (game?.isMetadataOnly && (game.is_installed || game.isInstalled) && !localRecordId) {
-        console.warn('Installed metadata row is missing a local record id:', game)
-      }
-      return
-    }
-    window.electronAPI
-      .getGame(recordIdToLoad)
-      .then((updatedGame) => {
-        const normalizedGame = normalizeGameForRenderer(updatedGame)
-        if (normalizedGame) {
-          setSelectedGame((current) => {
-            // A late fetch must not reopen detail after Back or replace a newer selection.
-            if (!current || current.record_id !== selected.record_id ||
-                getWishlistIdentityKey(current) !== getWishlistIdentityKey(selected)) return current
-            return localRecordId
-            ? {
-                ...normalizedGame,
-                isWishlisted: selected.isWishlisted === true,
-                atlas_id: normalizedGame.atlas_id ?? selected.atlas_id,
-                f95_id: normalizedGame.f95_id ?? selected.f95_id,
-                lc_id: normalizedGame.lc_id ?? selected.lc_id,
-                steam_id: normalizedGame.steam_id ?? selected.steam_id,
-              }
-            : (withWishlistStates([normalizedGame], wishlistIdentityKeys)[0] || normalizedGame)
-          })
-        }
-      })
-      .catch((error) =>
-        console.error(`Failed to refresh selected game ${recordIdToLoad}:`, error)
-      )
-  }, [wishlistIdentityKeys])
-
   // Opens the rating modal for a title chosen from a context menu in the grid or
   // tree. Real dependencies, so it sees the current games list rather than the
   // empty one captured when the listeners were registered.
@@ -1076,7 +1196,7 @@ const App = () => {
   }
 
   // ── Sidebar / list toggle ──────────────────────────────────────────────────
-  const toggleGameList = () => {
+  const toggleGameList = useCallback(() => {
     // Games list is a simple show/hide now that saved filters live in the
     // filter sidebar rather than a third state of this toggle.
     setAndPersistSidePanelMode(
@@ -1084,7 +1204,7 @@ const App = () => {
         ? SIDE_PANEL_MODES.HIDDEN
         : SIDE_PANEL_MODES.GAMES
     )
-  }
+  }, [setAndPersistSidePanelMode, sidebarMode])
 
   // Records the user's answer to the first-run NSFW/adult-content prompt.
   // Persists immediately via set-nsfw-enabled (which also marks the config
@@ -1110,17 +1230,12 @@ const App = () => {
     if (!browseAvailable) {
       setLibraryMode('local')
       setSelectedGame(null)
-      setAndPersistSidePanelMode(SIDE_PANEL_MODES.GAMES)
       applyViewSort('local')
       return
     }
     const enteringFreshly = libraryMode !== 'catalog'
     setLibraryMode('catalog')
     setSelectedGame(null)
-    if (sidebarMode !== SIDE_PANEL_MODES.SAVED_FILTERS) {
-      setAndPersistSidePanelMode(SIDE_PANEL_MODES.CATALOG)
-    }
-    setShowSearchSidebar(false)
 
     if (enteringFreshly) {
       // Browse should always open with no filters active — the full
@@ -1168,8 +1283,6 @@ const App = () => {
     handleFilterChange,
     libraryMode,
     applyViewSort,
-    setAndPersistSidePanelMode,
-    sidebarMode,
   ])
 
   const loadWishlistIdentities = useCallback(() => {
@@ -1188,13 +1301,12 @@ const App = () => {
 
   const openWishlist = useCallback(() => {
     setLibraryMode('wishlist')
+    setLibraryView('grid')
     setSelectedGame(null)
-    setAndPersistSidePanelMode(SIDE_PANEL_MODES.WISHLIST)
-    setShowSearchSidebar(false)
     applyViewSort('wishlist')
     Promise.all([fetchWishlistGames(), loadWishlistIdentities()])
       .catch((err) => console.error('Failed to open wishlist:', err))
-  }, [applyViewSort, fetchWishlistGames, loadWishlistIdentities, setAndPersistSidePanelMode])
+  }, [applyViewSort, fetchWishlistGames, loadWishlistIdentities])
 
   const openFavorites = useCallback(() => {
     setLibraryView('grid')
@@ -1248,8 +1360,8 @@ const App = () => {
 
   const toggleSearchSidebar = useCallback(() => {
     if (selectedGame) return
-    setShowSearchSidebar((prev) => !prev)
-  }, [selectedGame])
+    setAndPersistFilterSidebar(!showSearchSidebar)
+  }, [selectedGame, showSearchSidebar, setAndPersistFilterSidebar])
 
   const handleSearchChange = useCallback((text) => {
     setActiveSavedFilterId('')
@@ -1277,7 +1389,7 @@ const App = () => {
       setLibraryMode('local')
       setLibraryView('grid')
       setSelectedGame(null)
-      setShowSearchSidebar(true)
+      setAndPersistFilterSidebar(true)
       setActiveSavedFilterId('')
       handleFilterChange(baseFilters)
       return
@@ -1287,17 +1399,12 @@ const App = () => {
     setLibraryMode('catalog')
     setLibraryView('grid')
     setSelectedGame(null)
-    // Same panel rail Browse leaves behind, without rewriting the saved
-    // preference: the jump borrows catalog for now, it is not a setting.
-    if (sidebarMode !== SIDE_PANEL_MODES.SAVED_FILTERS) {
-      setSidebarMode(SIDE_PANEL_MODES.CATALOG)
-    }
-    setShowSearchSidebar(true)
+    setAndPersistFilterSidebar(true)
     setActiveSavedFilterId('')
     handleFilterChange(nextFilters)
     lastFetchedCatalogParamsKeyRef.current = catalogParamsKey(nextSearch, nextFilters)
     fetchCatalogGames({ reset: true, search: nextSearch, filters: nextFilters })
-  }, [browseAvailable, detailClickSearchMode, fetchCatalogGames, handleFilterChange, sidebarMode])
+  }, [browseAvailable, detailClickSearchMode, fetchCatalogGames, handleFilterChange, setAndPersistFilterSidebar])
 
   const resetFilters = useCallback(() => {
     setActiveSavedFilterId('')
@@ -1331,6 +1438,7 @@ const App = () => {
           }))
           .sort((a, b) => String(a.name).localeCompare(String(b.name)))
         setUserSavedFilters(normalized)
+        return normalized
       })
       .catch((err) => console.error('Failed to load saved filters:', err))
   }, [])
@@ -1357,7 +1465,6 @@ const App = () => {
     pendingLibraryScrollTopRestoreRef.current = 0
     libraryScrollTopRef.current = 0
     setSelectedGame(null)
-    setShowSearchSidebar(false)
     setActiveSavedFilterId(filter.id || '')
     if (filter.id === 'builtin-wishlist') {
       setLibraryMode('catalog')
@@ -1636,13 +1743,15 @@ const App = () => {
     Promise.all([
       window.electronAPI.getNsfwStatus?.().catch(() => null),
       window.electronAPI.getConfig(),
+      loadSavedFilters(),
     ])
-      .then(([nsfwStatus, config]) => {
+      .then(([nsfwStatus, config, savedFilters]) => {
         const enabled = nsfwStatus?.enabled === true
         setNsfwEnabled(enabled)
         // No need to touch activeFilters: an empty searchFields means "inherit
         // the configured default", which resolveSearchFieldIds reads from here.
         applyDefaultSearchFields(config?.Search?.defaultFields)
+        setShortcutBindings(readBindings(config))
         // Whether the age/adult-content prompt still needs an answer
         // (config has never recorded one). We don't open it immediately
         // anymore — the first-run welcome page comes first (tracked by its
@@ -1684,19 +1793,26 @@ const App = () => {
           config.Interface?.showGameList ?? true,
           browseOk,
         )
-        // Atlas should always open to the local library on launch. The
-        // persisted sidePanelMode is still used to restore the sidebar style
-        // (game list vs. saved filters) the user last had, but a persisted
-        // Browse (catalog) or Wishlist mode must NOT be used as the startup
-        // destination — those are only entered via explicit navigation
-        // during the session.
-        if (nextMode === SIDE_PANEL_MODES.CATALOG || nextMode === SIDE_PANEL_MODES.WISHLIST) {
+        // A saved closed list wins over the stored mode. Browse and Wishlist
+        // also write showGameList=false, so neither may reopen the list on the
+        // local-library launch. Otherwise those modes only choose the sidebar
+        // style and fall back to the game list here.
+        if (config.Interface?.showGameList === false) {
+          nextMode = SIDE_PANEL_MODES.HIDDEN
+        } else if (nextMode === SIDE_PANEL_MODES.CATALOG || nextMode === SIDE_PANEL_MODES.WISHLIST) {
           nextMode = SIDE_PANEL_MODES.GAMES
         }
         setSidebarMode(nextMode)
-        setLibraryMode('local')
+        // An early user toggle already settled this, so leave it alone.
+        if (!filterSidebarTouchedRef.current && config?.Interface?.showFilterSidebar === true) {
+          setShowSearchSidebar(true)
+        }
+        restoreOnBoot(browseOk, savedFilters)
       })
-      .catch(() => setSidebarMode(SIDE_PANEL_MODES.GAMES))
+      .catch(() => {
+        setSidebarMode(SIDE_PANEL_MODES.GAMES)
+        restoreOnBoot(false)
+      })
 
     fetchGames(true, { skipPathValidation: true }).then(() => {
       window.electronAPI.getConfig()
@@ -1714,7 +1830,6 @@ const App = () => {
         .catch((error) => console.error('Failed to read startup validation setting:', error))
     })
     loadWishlistIdentities()
-    loadSavedFilters()
 
     loadVersion()
     // Defer the database update check so the initial UI and library grid render
@@ -1884,11 +1999,23 @@ const App = () => {
       }
     }
 
+    // The last-tracked floor lives in the main process, so the renderer's filter
+    // value is unchanged after a clear; re-reading whichever list is showing reflects the move.
+    const handleLastTrackedCleared = () => {
+      if (libraryModeRef.current === 'catalog') {
+        fetchCatalogGames({ search: catalogSearchRef.current, filters: catalogQueryFiltersRef.current })
+      } else {
+        fetchGames()
+      }
+    }
+
     window.electronAPI.onWindowStateChanged(handleWindowStateChanged)
     const removeWishlistUpdatedListener =
       window.electronAPI.onWishlistUpdated?.(handleWishlistUpdated)
     const removeBlacklistUpdatedListener =
       window.electronAPI.onBlacklistUpdated?.(handleBlacklistUpdated)
+    const removeLastTrackedClearedListener =
+      window.electronAPI.onLastTrackedCleared?.(handleLastTrackedCleared)
     window.electronAPI.onDbUpdateProgress(handleDbUpdateProgress)
     window.electronAPI.onImportProgress(handleImportProgress)
     window.electronAPI.onGameImported(handleGameImported)
@@ -1982,6 +2109,7 @@ const App = () => {
       if (typeof removeRateTitleListener === 'function') removeRateTitleListener()
       if (typeof removeWishlistUpdatedListener === 'function') removeWishlistUpdatedListener()
       if (typeof removeBlacklistUpdatedListener === 'function') removeBlacklistUpdatedListener()
+      if (typeof removeLastTrackedClearedListener === 'function') removeLastTrackedClearedListener()
       window.removeEventListener('resize', debounceResize)
       ;[
         'window-state-changed', 'db-update-progress', 'import-progress',
@@ -1994,20 +2122,6 @@ const App = () => {
   useEffect(() => {
     requestAnimationFrame(() => debounceResize())
   }, [showLibrarySidebar, showSearchSidebar, filterSidebarMode, filterSidebarSide, libraryMode])
-
-  // In 'inline' mode the filter sidebar is docked (shares space with the
-  // grid) rather than a toggle-on-demand overlay, so it should be visible
-  // whenever inline is the active mode — selecting inline is itself the
-  // request to show it. Runs when the mode becomes inline (or a game is
-  // deselected back to the library while inline), not continuously, so the
-  // Close button in the panel still works: closing sets showSearchSidebar
-  // false and this won't re-fire until the mode changes again. Overlay
-  // mode keeps its original toggle-driven behavior.
-  useEffect(() => {
-    if (filterSidebarMode === 'inline' && !selectedGame) {
-      setShowSearchSidebar(true)
-    }
-  }, [filterSidebarMode, selectedGame])
 
   // Search input already debounces via useDebouncedSearch (SearchBox/
   // SearchSidebar) before activeFilters updates, so debouncing again here
@@ -2058,6 +2172,17 @@ const App = () => {
     fetchGames(true)
   }, [showSavedFilters, fetchGames, includeUninstalledRef])
 
+  // Main narrows the list, so a mode change has to refetch; lastSeenRef
+  // keeps every other fetchGames() reading the same mode.
+  const libraryLastSeenFetchedRef = useRef(null)
+  useEffect(() => {
+    const mode = activeFilters.lastSeen || null
+    lastSeenRef.current = mode
+    if (libraryMode !== 'local' || mode === libraryLastSeenFetchedRef.current) return
+    libraryLastSeenFetchedRef.current = mode
+    fetchGames()
+  }, [activeFilters.lastSeen, libraryMode, fetchGames, lastSeenRef])
+
   useEffect(() => {
     if (selectedGame) return
     restoreLibraryScrollIfNeeded()
@@ -2076,41 +2201,95 @@ const App = () => {
   useEffect(() => {
     const handleKeyDown = (event) => {
       if (!selectedGame || event.key !== 'Backspace' || isTextInputTarget(event.target)) return
+      // Modified Backspace belongs to the configurable shortcut handler.
+      if (event.defaultPrevented || event.repeat || comboFromEvent(event)) return
       event.preventDefault()
-      goBackToLibrary()
+      handleDetailBack()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [selectedGame, goBackToLibrary])
+  }, [selectedGame, handleDetailBack])
 
-  // Restore view state without replaying nav actions that reset filters or write preferences.
-  const restoreNavigation = useCallback((view) => {
-    const mode = view.libraryMode === 'catalog' && !browseAvailable ? 'local' : view.libraryMode
-    setLibraryMode(mode)
-    setLibraryView(mode === view.libraryMode ? view.libraryView : 'grid')
-    setSidebarMode(normalizeSidePanelMode(view.sidebarMode, undefined, browseAvailable))
-    setActiveSavedFilterId(view.activeSavedFilterId)
-    setShowSearchSidebar(view.showSearchSidebar)
-    handleFilterChange(view.activeFilters)
-    pendingLibraryScrollTopRestoreRef.current = libraryScrollTopRef.current || 0
-    const game = view.selectedGame?.isMetadataOnly
-      ? view.selectedGame
-      : gamesByRecordId.get(Number(view.selectedGame?.record_id))
-    if (game && mode === view.libraryMode) selectGame(game)
-    else setSelectedGame(null)
-  }, [browseAvailable, gamesByRecordId, handleFilterChange, selectGame])
+  // Bindings arrive at boot and again whenever Settings saves them. The
+  // preload subscription returns an unsubscribe scoped to this window.
+  useEffect(() => {
+    const unsubscribeShortcuts = window.electronAPI?.onShortcutsChanged?.((bindings) => {
+      setShortcutBindings(readBindings(bindings))
+    })
+    return () => unsubscribeShortcuts?.()
+  }, [])
 
-  const selectedRecordId = selectedGame?.isMetadataOnly
-    ? getLocalRecordIdForCatalogRow(selectedGame)
-    : selectedGame?.record_id
-  useMouseNavigation(
-    JSON.stringify([
-      libraryMode, libraryView, activeSavedFilterId, activeFilters.collectionIds,
-      selectedGame ? selectedRecordId || getWishlistIdentityKey(selectedGame) : null,
-    ]),
-    { selectedGame, libraryMode, libraryView, sidebarMode, activeSavedFilterId, activeFilters, showSearchSidebar },
-    restoreNavigation,
-  )
+  const runShortcut = useCallback((actionId) => {
+    if (actionId.startsWith(SETTINGS_PAGE_PREFIX)) {
+      const tab = actionId.slice(SETTINGS_PAGE_PREFIX.length)
+      if (visibleSettingsPages.has(tab)) window.electronAPI.openSettings?.({ tab })
+      return
+    }
+    switch (actionId) {
+      case 'openViewLibrary': goHome(); break
+      case 'openViewBrowse': browseCatalog(); break
+      case 'openViewFavorites': openFavorites(); break
+      case 'openViewWishlist': openWishlist(); break
+      case 'openViewCollections': openCollections(); break
+      case 'openViewDownloads': openDownloads(); break
+      case 'navigateBack': handleGoBack(); break
+      case 'navigateForward': handleGoForward(); break
+      case 'focusSearch':
+        setSearchFocusSignal((value) => value + 1)
+        break
+      case 'toggleFilterSidebar': toggleSearchSidebar(); break
+      case 'toggleGameList': toggleGameList(); break
+      case 'wishlistCurrentGame': {
+        if (!selectedGame || !canToggleWishlist(selectedGame)) break
+        runGameContextAction({ ...buildWishlistPayload(selectedGame), action: 'toggleWishlist' })
+        break
+      }
+      case 'blacklistCurrentGame': {
+        if (!selectedGame || isGameInstalled(selectedGame)) break
+        runGameContextAction({
+          ...buildWishlistPayload(selectedGame),
+          ...(selectedGame.gog_id !== undefined ? { gog_id: selectedGame.gog_id } : {}),
+          action: 'blacklistGame',
+        })
+        break
+      }
+      case 'installCurrentGame':
+        if (!selectedGame || isGameInstalled(selectedGame)) break
+        openUpdateModal(selectedGame)
+        break
+      case 'openImporter': window.electronAPI.openImporter?.('atlas'); break
+      case 'importManually': window.electronAPI.openImporter?.('manual'); break
+      case 'quit': window.electronAPI.quitApp?.(); break
+      case 'openSettings': window.electronAPI.openSettings?.(); break
+      // The detail window handles this; here the key must stay a normal paste.
+      case 'pasteImage': break
+      default: break
+    }
+  }, [
+    goHome, browseCatalog, openFavorites, openWishlist, openCollections, openDownloads,
+    handleGoBack, handleGoForward, toggleSearchSidebar, toggleGameList,
+    selectedGame, runGameContextAction, openUpdateModal,
+  ])
+
+  // Bare reserved keys and text-entry targets belong to the browser and the
+  // Backspace handler above; only a bound combo reaches runShortcut.
+  useEffect(() => {
+    const handleShortcutKeyDown = (event) => {
+      if (event.defaultPrevented) return
+      if (event.repeat) return
+      if (isTextInputTarget(event.target)) return
+      const combo = comboFromEvent(event)
+      if (!combo) return
+      const actionId = shortcutIndex[combo]
+      if (!actionId) return
+      if (actionId !== 'pasteImage') event.preventDefault()
+      runShortcut(actionId)
+    }
+    window.addEventListener('keydown', handleShortcutKeyDown)
+    return () => window.removeEventListener('keydown', handleShortcutKeyDown)
+  }, [shortcutIndex, runShortcut])
+
+  useMouseShortcuts(shortcutIndex, runShortcut)
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
@@ -2164,15 +2343,17 @@ const App = () => {
           )}
           <div className="w-full flex h-[70px] items-center">
             {!isTopNav && (
-              <div className="flex items-center ml-5">
-                <div
-                  className="text-shadow-fx text-glow-fx page-titles text-accent font-semibold cursor-pointer -webkit-app-region-no-drag"
-                  onClick={goHome}
-                  title="Home"
-                >
-                  {viewTitle}
+              <>
+                <div className="flex items-center ml-5">
+                  <div
+                    className="text-shadow-fx text-glow-fx page-titles text-accent font-semibold cursor-pointer -webkit-app-region-no-drag"
+                    onClick={goHome}
+                    title="Home"
+                  >
+                    {viewTitle}
+                  </div>
                 </div>
-              </div>
+              </>
             )}
             {isTopNav ? (
               <>
@@ -2200,6 +2381,8 @@ const App = () => {
                     favoritesActive={favoritesActive}
                     collectionsActive={collectionsActive}
                     browseAvailable={browseAvailable}
+                    onOpenDownloads={openDownloads}
+                    downloadsActive={libraryView === 'downloads'}
                   />
                 </div>
                 <div className="flex-1" />
@@ -2233,6 +2416,8 @@ const App = () => {
                     favoritesActive={favoritesActive}
                     collectionsActive={collectionsActive}
                     browseAvailable={browseAvailable}
+                    onOpenDownloads={openDownloads}
+                    downloadsActive={libraryView === 'downloads'}
                   />
                   <button
                     type="button"
@@ -2320,7 +2505,9 @@ const App = () => {
             onToggleSearchSidebar={toggleSearchSidebar}
             onOpenAbout={openAbout}
             onOpenCollections={openCollections}
+            onOpenDownloads={openDownloads}
             collectionsActive={collectionsActive}
+            downloadsActive={libraryView === 'downloads'}
             showGameList={showGameList}
             libraryMode={libraryMode}
             favoritesActive={favoritesActive}
@@ -2328,9 +2515,9 @@ const App = () => {
           />
         )}
 
-        {showGameList && (
+        {showGameListInView && (
           <div
-            className={`w-[200px] bg-secondary fixed top-[70px] bottom-[40px] z-40 overflow-y-auto ${isTopNav ? '' : 'ml-[60px]'}`}
+            className={`w-[300px] bg-secondary fixed top-[70px] bottom-[40px] z-40 overflow-y-auto ${isTopNav ? '' : 'ml-[60px]'}`}
             style={{ borderRight: '1px solid var(--color-border)' }}
           >
             <GameTree
@@ -2365,19 +2552,20 @@ const App = () => {
             #gameGrid (sharing horizontal space), so its DOM position
             relative to #gameGrid — rendered before vs. after — is what
             puts it on the left or right. When inline+left in sidebar
-            layout, it needs the SAME ml-[60px]/ml-[260px] left offset
+            layout, it needs the SAME ml-[60px]/ml-[360px] left offset
             #gameGrid uses below, since Sidebar.jsx and the library-list
             panel are both `fixed` (out of flex flow) — without this
             margin the inline panel would render underneath them instead
             of after them. */}
-        {showSearchSidebar && !selectedGame && filterSidebarMode === 'inline' && filterSidebarSide === 'left' && (
-          <div className={isTopNav ? (showLibrarySidebar ? 'ml-[200px]' : '') : showLibrarySidebar ? 'ml-[260px]' : 'ml-[60px]'}>
+        {showSearchSidebarInView && !selectedGame && filterSidebarMode === 'inline' && filterSidebarSide === 'left' && (
+          <div className={isTopNav ? (showLibrarySidebarInView ? 'ml-[300px]' : '') : showLibrarySidebarInView ? 'ml-[360px]' : 'ml-[60px]'}>
             <SearchSidebar
               isVisible={showSearchSidebar}
               searchText={activeFilters.text}
               defaultSearchFieldIds={defaultSearchFieldIds}
               activeFilters={activeFilters}
               isCatalogMode={libraryMode === 'catalog'}
+              isWishlistMode={libraryMode === 'wishlist'}
               userSavedFilters={userSavedFilters}
               mode="inline"
               side="left"
@@ -2390,7 +2578,7 @@ const App = () => {
               onApplySavedFilter={applySavedFilter}
               onDeleteSavedFilter={deleteSavedFilter}
               resetInputSignal={resetInputSignal}
-              onClose={() => setShowSearchSidebar(false)}
+              onClose={() => setAndPersistFilterSidebar(false)}
             />
           </div>
         )}
@@ -2399,15 +2587,15 @@ const App = () => {
           id="gameGrid"
           className={`flex-1 min-h-0 flex flex-col bg-library ${
             isTopNav
-              ? (showLibrarySidebar && !(showSearchSidebar && filterSidebarMode === 'inline' && filterSidebarSide === 'left' && !selectedGame) ? 'ml-[200px]' : '')
+              ? (showLibrarySidebarInView && !(showSearchSidebarInView && filterSidebarMode === 'inline' && filterSidebarSide === 'left' && !selectedGame) ? 'ml-[300px]' : '')
               // When the inline-left filter sidebar is showing, IT already
-              // carries the ml-[60px]/ml-[260px] offset (see above) to
+              // carries the ml-[60px]/ml-[360px] offset (see above) to
               // clear the fixed Sidebar/library-list panel — applying the
               // same margin here too would double it up as an extra gap
               // between the filter panel and the grid.
-              : (showSearchSidebar && filterSidebarMode === 'inline' && filterSidebarSide === 'left' && !selectedGame)
+              : (showSearchSidebarInView && filterSidebarMode === 'inline' && filterSidebarSide === 'left' && !selectedGame)
                 ? ''
-                : showLibrarySidebar ? 'ml-[260px]' : 'ml-[60px]'
+                : showLibrarySidebarInView ? 'ml-[360px]' : 'ml-[60px]'
           }`}
           ref={gameGridRef}
           // This element does NOT scroll. It used to, while the virtualized
@@ -2498,7 +2686,7 @@ const App = () => {
             <GameDetailPage
               game={selectedGame}
               onOpenUpdate={openUpdateModal}
-              onBack={goBackToLibrary}
+              onBack={handleDetailBack}
               onRefresh={refreshDetailGame}
               onWishlistChanged={handleWishlistChanged}
               onBlacklisted={handleBlacklisted}
@@ -2710,13 +2898,14 @@ const App = () => {
           )}
         </div>
 
-        {showSearchSidebar && !selectedGame && filterSidebarMode === 'inline' && filterSidebarSide === 'right' && (
+        {showSearchSidebarInView && !selectedGame && filterSidebarMode === 'inline' && filterSidebarSide === 'right' && (
           <SearchSidebar
             isVisible={showSearchSidebar}
             searchText={activeFilters.text}
             defaultSearchFieldIds={defaultSearchFieldIds}
             activeFilters={activeFilters}
             isCatalogMode={libraryMode === 'catalog'}
+            isWishlistMode={libraryMode === 'wishlist'}
             userSavedFilters={userSavedFilters}
             mode="inline"
             side="right"
@@ -2729,17 +2918,18 @@ const App = () => {
             onApplySavedFilter={applySavedFilter}
             onDeleteSavedFilter={deleteSavedFilter}
             resetInputSignal={resetInputSignal}
-            onClose={() => setShowSearchSidebar(false)}
+            onClose={() => setAndPersistFilterSidebar(false)}
           />
         )}
 
-        {showSearchSidebar && !selectedGame && filterSidebarMode !== 'inline' && (
+        {showSearchSidebarInView && !selectedGame && filterSidebarMode !== 'inline' && (
           <SearchSidebar
             isVisible={showSearchSidebar}
             searchText={activeFilters.text}
             defaultSearchFieldIds={defaultSearchFieldIds}
             activeFilters={activeFilters}
             isCatalogMode={libraryMode === 'catalog'}
+            isWishlistMode={libraryMode === 'wishlist'}
             userSavedFilters={userSavedFilters}
             mode="overlay"
             side={filterSidebarSide}
@@ -2752,7 +2942,7 @@ const App = () => {
             onApplySavedFilter={applySavedFilter}
             onDeleteSavedFilter={deleteSavedFilter}
             resetInputSignal={resetInputSignal}
-            onClose={() => setShowSearchSidebar(false)}
+            onClose={() => setAndPersistFilterSidebar(false)}
           />
         )}
       </div>

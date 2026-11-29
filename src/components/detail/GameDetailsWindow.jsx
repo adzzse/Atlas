@@ -1,16 +1,25 @@
 import LibraryDestination from '../library/LibraryDestination.jsx'
 import { useState, useEffect, useRef } from 'react'
 import { useTagState } from '../../hooks/useTagState.js'
+import { useEscapeKey } from '../../hooks/useEscapeKey.js'
 import WindowTitleBar from '../ui/WindowTitleBar.jsx'
 import RecordTab from './window/RecordTab.jsx'
 import VersionsTab from './window/VersionsTab.jsx'
 import MediaTab from './window/MediaTab.jsx'
 import MappingsTab from './window/MappingsTab.jsx'
 import ConfirmModal from '../ui/ConfirmModal.jsx'
+import ExternalLinksEditor from './ExternalLinksEditor.jsx'
 import { sanitizePercentText } from '../../utils/formatPercent.js'
 import { effectiveTitlePlaystate } from '../../utils/playstates.js'
 import { formatVersionDate } from '../../utils/formatVersionDate.js'
 import { formatReleaseDate } from './page/gameDetailUtils.js'
+
+const DETAILS_TABS = ['Record', 'Versions', 'Media', 'Mappings']
+
+export const resolveDetailsTab = (search) => {
+  const requested = new URLSearchParams(search).get('tab')
+  return DETAILS_TABS.includes(requested) ? requested : 'Record'
+}
 
 const isRemoteMediaUrl = (url) => /^https?:\/\//i.test(String(url || ''))
 const firstMediaUrl = (value) => Array.isArray(value) ? value[0] || '' : value || ''
@@ -193,7 +202,7 @@ const GameDetailWindow = () => {
   const [previewUrls, setPreviewUrls] = useState([])
   const [importProgress, setImportProgress] = useState({ text: '', progress: 0, total: 0 })
   const [isMaximized, setIsMaximized] = useState(false)
-  const [activeTab, setActiveTab] = useState('Record')
+  const [activeTab, setActiveTab] = useState(() => resolveDetailsTab(window.location.search))
   const [searchResults, setSearchResults] = useState([])
   const [showModal, setShowModal] = useState(false)
   const [addVersionDraft, setAddVersionDraft] = useState(null)
@@ -208,11 +217,16 @@ const GameDetailWindow = () => {
   const [mappingModalOpen, setMappingModalOpen] = useState(false)
   const [mappingDraft, setMappingDraft] = useState({ f95: '', steam: '', gog: '', lewdcorner: '' })
   const [mappingBusy, setMappingBusy] = useState(false)
+  const [externalLinksModalOpen, setExternalLinksModalOpen] = useState(false)
   const [dataReceived, setDataReceived] = useState(false)
   const [loadError, setLoadError] = useState(false)
   const dataHandledRef = useRef(false)
   const retryLoadRef = useRef(null)
   const sizeRefreshKeyRef = useRef(new Set())
+
+  useEscapeKey(() => { setShowModal(false); setSearchResults([]) }, showModal)
+  // The version input handles Escape only while it has focus.
+  useEscapeKey(() => { if (!addVersionBusy) setAddVersionDraft(null) }, Boolean(addVersionDraft))
 
   // ── Helpers ──────────────────────────────────────────────────────────────
   // Show a simple in-app alert modal (single OK button).
@@ -333,7 +347,12 @@ const GameDetailWindow = () => {
       }
     }
     window.electronAPI.onGameDetailsImportProgress(handleImportProgress)
-    return () => window.electronAPI.removeGameDetailsImportProgressListener(handleImportProgress)
+    const handleTabSelect = (event, tab) => setActiveTab(resolveDetailsTab(`?tab=${tab}`))
+    window.electronAPI.onGameDetailsSelectTab(handleTabSelect)
+    return () => {
+      window.electronAPI.removeGameDetailsImportProgressListener(handleImportProgress)
+      window.electronAPI.removeGameDetailsSelectTabListener(handleTabSelect)
+    }
   }, [])
 
   useEffect(() => {
@@ -926,7 +945,16 @@ const GameDetailWindow = () => {
   const saveManualMappings = async () => {
     setMappingBusy(true)
     try {
+      // The same blob also holds links saved by the external links editor.
+      let existing = {}
+      try {
+        const current = await window.electronAPI?.getManualMappings?.(game.record_id)
+        if (current?.success !== false) existing = current?.mappings || current || {}
+      } catch (err) {
+        console.error('Failed to load manual mappings before save:', err)
+      }
       const mappings = {
+        ...existing,
         f95_id: mappingDraft.f95,
         steam_appid: mappingDraft.steam,
         gog_id: mappingDraft.gog,
@@ -944,6 +972,8 @@ const GameDetailWindow = () => {
       setMappingBusy(false)
     }
   }
+
+  const openExternalLinksModal = () => setExternalLinksModalOpen(true)
 
   // ── Derived state ─────────────────────────────────────────────────────────
   const bannerMediaStatus = bannerUrl
@@ -1002,7 +1032,7 @@ const GameDetailWindow = () => {
         </div>
 
         <div className="flex flex-col flex-1 min-h-0 overflow-hidden">
-          <div className="flex-1 min-h-0 overflow-y-auto p-4 bg-secondary pb-24 scroll-window-inset">
+          <div className={`flex-1 min-h-0 overflow-y-auto ${activeTab === 'Media' ? '' : 'pb-24'} p-4 bg-secondary scroll-window-inset`}>
             {activeTab === 'Record' && (
               <RecordTab
                 formData={formData}
@@ -1057,6 +1087,7 @@ const GameDetailWindow = () => {
               <MappingsTab
                 game={game}
                 onAddMapping={openMappingModal}
+                onEditExternalLinks={openExternalLinksModal}
               />
             )}
           </div>
@@ -1256,6 +1287,12 @@ const GameDetailWindow = () => {
           </div>
         </div>
       )}
+      <ExternalLinksEditor
+        open={externalLinksModalOpen}
+        recordId={game.record_id}
+        onClose={() => setExternalLinksModalOpen(false)}
+        onSaved={(updatedGame) => { if (updatedGame) refreshFromGame(updatedGame, selectedVersion) }}
+      />
     </div>
   )
 }

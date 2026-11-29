@@ -40,14 +40,14 @@ test('partial media failures keep the fork warning in the in-app dialog', async 
   expect(screen.queryByText(/Media refresh completed/)).toBeNull()
 })
 
-test('Escape leaves details open while a remove confirmation owns the page', async () => {
+test('the first Escape closes the remove confirmation and the next leaves details', async () => {
   const onBack = vi.fn()
   await openDetails({ onBack })
   fireEvent.click(screen.getByTitle('Remove Title from Library'))
   expect(screen.getByRole('heading', { name: 'Remove title from library' })).toBeTruthy()
   fireEvent.keyDown(window, { key: 'Escape' })
   expect(onBack).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByRole('heading', { name: 'Remove title from library' })).toBeNull()
   fireEvent.keyDown(window, { key: 'Escape' })
   expect(onBack).toHaveBeenCalledOnce()
 })

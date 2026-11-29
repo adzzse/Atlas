@@ -1,8 +1,14 @@
 # Change note
 
-Sổ theo dõi tùy biến của `adzzse/Atlas`, lập ngày **03/09/2026**, cập nhật theo code/test ngày **14/11/2026**. Dùng để đối chiếu sau mỗi lần đưa thay đổi từ Nightly gốc vào Fork; không thay thế `CHANGELOG.md` và `NIGHTLY.CHANGELOG.md` của upstream.
+Sổ theo dõi tùy biến của `adzzse/Atlas`, lập ngày **03/09/2026**, cập nhật theo code/test ngày **29/11/2026**. Dùng để đối chiếu sau mỗi lần đưa thay đổi từ Nightly gốc vào Fork; không thay thế `CHANGELOG.md` và `NIGHTLY.CHANGELOG.md` của upstream.
 
 ## 1. Trạng thái source và mốc lịch sử
+
+### Source đối chiếu ngày 29/11/2026
+
+- Fork trước merge: `786c5786a0d01de4bc3e718e76ec759d8ff11ff4`, trùng `origin/fork` sau fetch. Merge base `a2d71982c2355640aedce76c4054b4c8a5ad38a6`.
+- Target: `upstream/nightly` tại `b09f26331959db370ef0241013a8c18a76a1c349` (Nightly `0.9.16-nightly.526`). Trước merge, Fork ahead/behind target **26/14**, local so với `origin/fork` **0/0**. Merge commit chứa note này có hai parent lần lượt là `786c578` và `b09f263`.
+- Version nền lên `0.9.16`, lockfile giữ nguyên. Mục 9 ghi quyết định tích hợp và phạm vi xác nhận trên mã nguồn, Electron và bản dựng.
 
 ### Source đối chiếu ngày 14/11/2026
 
@@ -186,6 +192,25 @@ Sổ theo dõi tùy biến của `adzzse/Atlas`, lập ngày **03/09/2026**, c�
 - Mã: `electron/ipc/windows.js`, `electron/preload.js`, `electron/rpc/extensionServer.js`, `electron/ipc/extension.js`, `electron/main.js`.
 - Kiểm chứng: `tests/window-controls.test.js`, `tests/extension-window-routing.test.js`. Không mở rộng preload bridge hay allowlist trong lần sync này.
 
+### F20 — Trung tâm thông báo
+
+- Cả hai bố cục header có nút mở danh sách. Giữ nội dung, nút thao tác và trạng thái đã đọc của tối đa 100 thông báo gần nhất qua lần khởi động tiếp theo. Hết thời gian hiển thị hoặc đóng popup vẫn giữ thông báo trong danh sách.
+- Mã: `src/App.jsx`, `src/components/ui/toast/NotificationCenter.jsx`, `ToastContext.jsx`, `ToastViewport.jsx`.
+- Kiểm chứng: `tests/notifications.test.jsx`.
+
+### F21 — Điều hướng bằng nút hông chuột trên Windows
+
+- MB4/MB5 điều hướng cửa sổ chính theo binding trong Settings, mặc định Back/Forward. Tín hiệu native đi qua preload với cleanup riêng. Một lần nhấn chuyển đúng một mục và giữ hộp thoại/lightbox đang mở.
+- Chuột, phím tắt và nút Back ở Details dùng chung lịch sử. Trong phiên, khôi phục bộ lọc và ngữ cảnh của trang, cập nhật dữ liệu game ngay trong mục hiện tại và bỏ kết quả tải muộn sau khi đã rời trang. Reload khôi phục trang và định danh bộ lọc. Trạng thái hiện panel dùng tùy chọn chung của Nightly.
+- Mã: `electron/main.js`, `electron/preload.js`, `src/App.jsx`, `src/hooks/useMouseShortcuts.js`, `src/hooks/useViewHistory.js`, `src/lib/navigationHistory.js`.
+- Kiểm chứng: `tests/mouse-navigation.test.jsx`, `tests/nav-history-app.test.jsx`, `tests/navigation-history.test.js`.
+
+### F22 — Badge danh mục chỉ cho visual novel
+
+- Trong Banner Editor, trường Category có tùy chọn chỉ hiện visual novel. Giá trị VN/Visual Novel hiện thành VN, các danh mục khác ẩn badge. Metadata và thẻ khi tắt tùy chọn giữ nguyên hành vi hiện có.
+- Mã: `src/components/library/bannerLayout/BannerLayoutRenderer.jsx`, `bannerLayoutSchema.js`, `src/components/settings/bannerEditor/BannerLayoutEditor.jsx`.
+- Kiểm chứng: `tests/banner-category-condition.test.jsx`.
+
 ## 3. Checklist khi Nightly có bản mới
 
 Thông báo Nightly ≠ merge source ≠ phát hành Fork ≠ cài binary. Hiện **không có auto-merge upstream vào Fork**; CI chỉ build mã đã được đưa lên branch `fork`.
@@ -202,7 +227,7 @@ git fetch upstream nightly
 git merge --no-commit --no-ff upstream/nightly
 ```
 
-4. Đọc diff và giải quyết conflict theo F01–F19, đối chiếu hành vi bằng code/test thay vì bắt buộc giữ triển khai cũ. Có thể dùng triển khai Nightly nếu đáp ứng đầy đủ ràng buộc tương ứng; ghi rõ phần giữ/thay thế và giới hạn kiểm chứng. Không chọn toàn bộ “theirs”/“ours”, dùng `reset --hard`, rebase lịch sử đã push hay force-push. Dòng GitHub so sánh với `main` không phải lý do để merge `main`.
+4. Đọc diff và giải quyết conflict theo F01–F22, đối chiếu hành vi bằng code/test thay vì bắt buộc giữ triển khai cũ. Có thể dùng triển khai Nightly nếu đáp ứng đầy đủ ràng buộc tương ứng; ghi rõ phần giữ/thay thế và giới hạn kiểm chứng. Không chọn toàn bộ “theirs”/“ours”, dùng `reset --hard`, rebase lịch sử đã push hay force-push. Dòng GitHub so sánh với `main` không phải lý do để merge `main`.
 5. Chạy test và build kiểm tra:
 
 ```powershell
@@ -348,3 +373,20 @@ Khi thêm tùy biến: ghi mã F mới, hành vi cần giữ, file/test, commit 
 - Chỉ sửa test đợi SQLite hoàn tất trước khi kiểm tra; giữ nguyên cleanup trong app và các assert xóa orphan/giữ hàng `record_id IS NULL`. Không tăng timeout hoặc bỏ qua test.
 - **PASS — kiểm tra lại:** focused orphan/delete **3 files/7 tests**; full `npm run check` exit 0, **202 files/2.048 passed/7 skipped**, lint 0 errors/68 warnings, renderer build PASS. Review xác nhận `db.wait()` là completion barrier và giữ nguyên các assert; phát hành lại qua commit correction riêng sau merge đã push.
 - AI assistance bổ sung: **Codex (GPT-6)** sửa hai dòng trong `tests/orphan-sweep.test.js` và ghi bằng chứng ở note này; không sửa thêm mã app.
+
+## 9. Đối chiếu tích hợp ngày 29/11/2026
+
+Nightly `.525` thay Release Date sort bằng New Releases theo thứ tự vào catalog, thêm Only new tiles theo lần mở app hoặc mốc Clear last tracked, và dựng lại index nền sau full catalog update với tiến độ trong Settings → Database. Nightly `.526` thêm Downloads ở thanh điều hướng, sắp hàng đợi mới nhất trước, kéo thả và thu gọn nhóm. Phím tắt có thể chỉnh, vị trí hiển thị panel được lưu, và accent strip theo theme. Media nhận clipboard và nhiều URL, có lối tắt tới trình sửa preview, gộp preview theo season và hiện trailer từ các Steam ID liên kết. External Links sửa được từ Game Details và Mappings. Tùy chọn Games+ trong Accounts mặc định chặn mục Games+ trong catalog, media và link tải.
+
+| Phạm vi | Quyết định và kiểm chứng |
+| --- | --- |
+| F01–F08, F18–F19 | **Giữ** feed Fork, build/release Windows, thông báo Nightly độc lập, tray dừng media khi ẩn và định tuyến đúng cửa sổ. Tích hợp IPC upstream cho shortcut, clipboard, thoát app và catalog theo hai đầu main/preload/renderer. Các contract tests, `fork-*`, `main-window-tray`, `window-controls` và `extension-window-routing` chạy trong full gate. |
+| F09–F10, F14–F15 | **Kết hợp** cập nhật media Steam, Games+, clipboard và link với deadline 30 giây, cảnh báo ảnh lỗi, refresh missing-only, media sau khi promote Wishlist, banner fallback và Windows launch/UAC của Fork. Escape đầu tiên đóng xác nhận, Escape tiếp theo mới thoát Details. `detail-dialogs`, `escape-popup-priority`, `media-download-resilience`, `wishlist-download-media`, `downloaded-banner-preference` và `game-launch` PASS. |
+| F11–F13, F16–F17 | **Kết hợp** New Releases và Last Seen với sort riêng Library/Wishlist, metric từ hai nguồn của Wishlist, ẩn thành viên collection, đích cài theo creator và Last Updated trong Details. Sort `date` cũ được chuẩn hóa thành `newRelease`. `view-sort-preferences`, `wishlist-sort`, `collection-folder-layout`, `collections-logic` và `detail-last-updated` PASS. |
+| F20–F22 | **Giữ** trung tâm thông báo và badge VN. **Kết hợp** một lịch sử với store Nightly, binding tùy chỉnh, khôi phục bộ lọc trong phiên, chặn phím chuột khi modal đang mở và IPC MB4/MB5 của Fork. Test bao phủ cả hai nút, đổi/bỏ binding, lịch sử sau reload, bộ lọc collection và kết quả detail đến muộn. Rà soát bổ sung các hồi quy cho Wishlist khi mở lại, saved filter khi khởi động, Backspace, record tạm vắng khỏi danh sách lọc và chặn mục Browse thiếu mode từ lịch sử cũ. |
+| LewdCorner và SQLite | **Dùng upstream** cho xác định tier bằng `electron/config/lcTier.json` đi kèm và bộ test chờ SQLite xóa orphan xong. Đường lấy site config từ xa ở mục 8 là lịch sử. `lewdcorner-tier-detection` và `orphan-sweep` PASS. |
+
+- **PASS — source:** `npm run check` trên Node 22.20.0/npm 10.9.3, lint 0 lỗi/73 cảnh báo, contract scripts, **254 test files, 2.526 passed, 7 skipped** và renderer build. `git diff --check` và `git diff --cached --check` PASS. `npm ci` thành công, npm báo 28 advisories với lockfile hiện tại.
+- **PASS — Windows fixture:** Electron 42.5.2 với hồ sơ tạm, preload thật và handler native của main xử lý Windows XBUTTON/app-command, sự kiện chuột ở web content và Back sau reload. Hai nút đi đúng một bước. Test fixture kiểm chứng phần điều hướng, còn thiết bị chuột thật, tray thực tế, UAC, dịch vụ bên ngoài và updater cài bản mới chưa được thử.
+- Bản dựng phát hành được theo dõi trên workflow `Atlas Fork Prerelease` theo merge commit chứa mục này. Thông tin cài đặt cũ trong note là mốc lịch sử.
+- AI assistance — **Codex (GPT-6)** giải quyết xung đột Git, tích hợp lịch sử và phím chuột trong `src/App.jsx`, `src/hooks/useViewHistory.js`, `src/hooks/useMouseShortcuts.js`, `src/lib/navigationHistory.js`, thay hook chuột cũ, cập nhật các test liên quan và hai file ghi chú. Phần cập nhật Nightly còn lại đến từ upstream.
