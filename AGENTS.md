@@ -18,6 +18,14 @@ The short version:
    model, not just "an AI" — the disclosure exists so a reviewer knows which
    failure modes to check for, and that only works if the tool is named.
 
+## Git delivery for the personal fork
+
+The owner grants standing authorization to automatically commit and push
+completed, in-scope changes to the intended branch on `origin` (`adzzse/Atlas`)
+after the repository checks pass. Follow any task-specific delivery instructions.
+Stage only the task's changes, review the staged diff, preserve unrelated changes,
+and never force-push.
+
 Two habits that cause trouble here specifically:
 
 - **This repository is CRLF on disk** (`.gitattributes` is `text=auto`). Do not
