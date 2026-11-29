@@ -25,7 +25,8 @@ function loadLauncher({ platform = 'win32', spawnError, shellError = '', emulato
   vm.runInNewContext(source, {
     module, exports: module.exports,
     process: { platform, env: {} }, console: { log: vi.fn(), error: vi.fn() },
-    setTimeout, clearTimeout,
+    // Use the test clock for elapsed playtime inside the isolated VM.
+    Date, setTimeout, clearTimeout,
     require(request) {
       if (request === 'path') return path
       if (request === 'events') return { once: require('events').once }
@@ -110,10 +111,10 @@ describe('Windows game launch', () => {
     await launcher.launch()
     expect(launcher.openPath).not.toHaveBeenCalled()
     expect(launcher.spawn).toHaveBeenCalledWith(execPath, [], expect.objectContaining({ cwd: path.dirname(execPath), shell: false }))
-    await vi.advanceTimersByTimeAsync(1000)
+    await vi.advanceTimersByTimeAsync(61000)
     launcher.child.emit('exit', 0)
     launcher.child.emit('close', 0)
-    expect(launcher.recordGamePlaytime).toHaveBeenCalledTimes(1)
+    expect(launcher.recordGamePlaytime).toHaveBeenCalledExactlyOnceWith(37, 'v1', 2)
     expect(launcher.events.filter(([channel]) => channel === 'game-run-state').at(-1)[1]).toMatchObject({ running: false, tracked: true })
   })
 
