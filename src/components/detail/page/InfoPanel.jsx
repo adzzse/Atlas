@@ -3,6 +3,62 @@ import useImageFallback from '../../../hooks/useImageFallback.js'
 import SafeImage from '../../ui/SafeImage.jsx'
 import { isSteamGame, isGogGame, htmlToText } from './gameDetailUtils.js'
 
+const CHANGELOG_ERROR = 'Could not load the F95zone changelog.'
+const DAY_MS = 24 * 60 * 60 * 1000
+const VERSION_RECHECK_MS = 5 * 60 * 1000
+const RELEASE_HEADING = /^(?:v(?:ersion)?\s*\d[\w.]*|\d+\.\d[\w.]*|(?:chapter|episode|part)\s+\d+[a-z]?)\s*:?$/i
+
+// F95 and the catalog can spell the same version with or without a prefix.
+const versionLabel = value => String(value || '').trim().toLowerCase()
+  .replace(/^(?:version\s+|v\s*)(?=\d)/, '').replace(/\s*:\s*$/, '')
+
+// Recheck same-version edits daily. Briefly reuse a recent download even if
+// the catalog and the thread disagree about the version.
+function shouldRefreshChangelog(snapshot, latestVersion) {
+  const age = Date.now() - snapshot.fetchedAt
+  const saved = versionLabel(snapshot.version)
+  const latest = versionLabel(latestVersion)
+  const versionChanged = latest && latest !== 'unknown' && saved && saved !== 'unknown' && latest !== saved
+  return age >= DAY_MS || (age >= VERSION_RECHECK_MS && versionChanged)
+}
+
+// Use the thread's own release heading when it identifies the newest section.
+// Free-form posts still get a readable preview and retain their original order.
+function changelogPreview(changelog, version) {
+  const lines = changelog.split('\n')
+  const headings = lines.flatMap((line, index) => RELEASE_HEADING.test(line.trim()) ? [index] : [])
+  const latest = headings.find(index => versionLabel(lines[index]) === versionLabel(version))
+  if (latest !== undefined) {
+    const next = headings.find(index => index > latest)
+    return lines.slice(latest, next).join('\n').trim()
+  }
+  return lines.slice(0, 8).join('\n').slice(0, 850).trimEnd()
+}
+
+// Keep expansion local to the visible thread so navigation starts compact.
+function ChangelogText({ changelog, version }) {
+  const [expanded, setExpanded] = useState(false)
+  const preview = changelogPreview(changelog, version)
+  return (
+    <>
+      <div style={{ fontSize: 12, lineHeight: 1.5, color: 'var(--color-text)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+        {expanded ? changelog : preview}
+      </div>
+      {preview !== changelog && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(value => !value)}
+          className="mt-2 text-xs hover:underline"
+          style={{ color: 'var(--color-detail-accent-text)' }}
+        >
+          {expanded ? 'Show less' : 'Show full changelog'}
+        </button>
+      )}
+    </>
+  )
+}
+
 // About / description panel shown directly beneath the action bar. Hidden by
 // default; toggled by the info button in the action bar. Steam-style: the
 // description is clamped to a few lines with an inline "Read More" that expands
@@ -23,30 +79,44 @@ export default function InfoPanel({ game, latestVersion, isUpdateAvailable }) {
 
   const description = htmlToText(game.overview)
   const localChangelog = htmlToText(game.changelog)
+  const readCached = globalThis.window?.electronAPI?.getCachedF95Changelog
   const request = globalThis.window?.electronAPI?.updateLinksGet
   const threadId = !localChangelog && request ? (game.f95_id || game.f95Id) : null
   const [f95Result, setF95Result] = useState(null)
 
-  // About mounts on demand. Share the download picker's cached thread and
-  // ignore responses for a game the user has already moved away from.
+  // About mounts on demand. Render the saved snapshot before any network
+  // refresh and keep it visible if the session expired or F95 is unavailable.
   useEffect(() => {
     if (!threadId) return
     let stale = false
-    request({ threadId }).then((result) => {
+
+    // The renderer can move to another game before either IPC call completes.
+    async function loadChangelog() {
+      const snapshot = await readCached?.({ threadId }).catch(() => null)
       if (stale) return
-      const needsSignIn = ['NO_SESSION', 'NOT_LOGGED_IN'].includes(result?.code)
-      setF95Result({
-        threadId,
-        changelog: result?.ok ? result.changelog : '',
-        status: result?.ok ? '' : needsSignIn
-          ? 'Sign in to F95zone in Settings to view the changelog.'
-          : 'Could not load the F95zone changelog.',
-      })
-    }).catch(() => {
-      if (!stale) setF95Result({ threadId, status: 'Could not load the F95zone changelog.' })
-    })
+      if (snapshot) {
+        setF95Result({ threadId, ...snapshot, status: '' })
+        if (!shouldRefreshChangelog(snapshot, latestVersion)) return
+      }
+
+      try {
+        const result = await request(snapshot ? { threadId, force: true } : { threadId })
+        if (stale) return
+        if (result?.ok) {
+          setF95Result({ threadId, changelog: result.changelog, version: result.version, status: '' })
+        } else if (!snapshot) {
+          const needsSignIn = ['NO_SESSION', 'NOT_LOGGED_IN'].includes(result?.code)
+          const status = needsSignIn ? 'Sign in to F95zone in Settings to view the changelog.' : CHANGELOG_ERROR
+          setF95Result({ threadId, status })
+        }
+      } catch {
+        if (!stale && !snapshot) setF95Result({ threadId, status: CHANGELOG_ERROR })
+      }
+    }
+
+    loadChangelog()
     return () => { stale = true }
-  }, [request, threadId])
+  }, [latestVersion, readCached, request, threadId])
 
   const currentF95 = f95Result?.threadId === threadId ? f95Result : null
   const changelog = localChangelog || currentF95?.changelog
@@ -102,9 +172,11 @@ export default function InfoPanel({ game, latestVersion, isUpdateAvailable }) {
                 Changelog
               </div>
               {changelog ? (
-                <div style={{ fontSize: 12, lineHeight: 1.5, color: 'var(--color-text)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 220, overflowY: 'auto' }}>
-                  {changelog}
-                </div>
+                <ChangelogText
+                  key={threadId || game.record_id || game.title}
+                  changelog={changelog}
+                  version={currentF95?.version || latestVersion}
+                />
               ) : (
                 <div role="status" style={{ color: 'var(--color-muted)', fontSize: 12 }}>{changelogStatus}</div>
               )}

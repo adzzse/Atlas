@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import Module from 'module'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { isCloudflareChallenge, F95_HOST } from '../electron/downloads/maskedResolver.js'
 
 // Covers the F95 403-challenge handoff: headless fetch answers
@@ -19,6 +22,11 @@ const f95page = (loggedIn, body, contentKey = 'thread-308445', title = 'Summerti
 
 const bodyWithMega = `<b>DOWNLOAD</b><br><a href="https://mega.nz/file/abc">MEGA</a>`
 
+// Use the same XenForo markup for labelled changelogs and unrelated spoilers.
+const spoiler = (title, content) => '<div class="bbCodeSpoiler"><button class="bbCodeSpoiler-button">' +
+  'Spoiler: <span class="bbCodeSpoiler-button-title">' + title + '</span></button>' +
+  '<div class="bbCodeSpoiler-content"><div class="bbCodeBlock-content">' + content + '</div></div></div>'
+
 const challengeResponse = () => ({
   ok: false,
   status: 403,
@@ -27,7 +35,7 @@ const challengeResponse = () => ({
 
 let restoreLoad = null
 
-const installStubs = ({ windowHtml = null, withPartition = false, cookieHeader = COOKIES } = {}) => {
+const installStubs = ({ windowHtml = null, withPartition = false, cookieHeader = COOKIES, dbModule = {} } = {}) => {
   // Records every cookie seeded into the resolver partition's jar (name, value).
   const partitionSeeds = []
   const fakeSes = {
@@ -65,11 +73,13 @@ const installStubs = ({ windowHtml = null, withPartition = false, cookieHeader =
     ensureFreshCookies: vi.fn(async () => true),
     getCookieHeaderForUrl: vi.fn(() => cookieHeader),
   }
-  const electronStub = { ipcMain: { handle: () => {} } }
+  const handlers = new Map()
+  const electronStub = { ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) } }
   if (withPartition) electronStub.session = { fromPartition: () => fakeSes }
   const originalLoad = Module._load
   Module._load = function patched(request, parent, isMain) {
     if (request === 'electron') return electronStub
+    if (request === '../db/index' && parent?.filename.endsWith('updateLinks.js')) return dbModule
     if (String(request).endsWith('accounts/accountStore')) return accountStub
     if (String(request).endsWith('downloads/forumWindowFetch')) return windowStub
     return originalLoad.call(this, request, parent, isMain)
@@ -77,7 +87,7 @@ const installStubs = ({ windowHtml = null, withPartition = false, cookieHeader =
   restoreLoad = () => {
     Module._load = originalLoad
   }
-  return { windowStub, partitionSeeds, fakeSes }
+  return { windowStub, partitionSeeds, fakeSes, handlers }
 }
 
 afterEach(() => {
@@ -118,6 +128,13 @@ describe('f95 challenge fallback', () => {
       '<span style="color: red">Changelog:</span><br>Fixed saves<br>',
       'Fixed saves',
     ],
+    [
+      '<b>Change log:</b><br><b>v3.0</b><br>Current notes<br>' +
+        spoiler('Changelog v2.0', 'Earlier notes') +
+        spoiler('Installation', 'Unpack here') +
+        spoiler('Change-Log', spoiler('v1.0', 'Original notes')),
+      'v3.0\nCurrent notes\n\nv2.0\nEarlier notes\n\nv1.0\nOriginal notes',
+    ],
     ['<b>Overview:</b><br>Nothing new<br>', ''],
   ])('returns and caches the original post changelog (%#)', async (section, expected) => {
     installStubs()
@@ -133,6 +150,60 @@ describe('f95 challenge fallback', () => {
     expect(result.links[0].host).toContain('mega')
     const cached = await updateLinks.getUpdateLinks('308445')
     expect(cached).toMatchObject({ changelog: expected, cached: true })
+    expect(fetchThread).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a successful Update snapshot across restart and replaces it after a successful refresh', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-f95-changelog-'))
+    const dbModule = require('../electron/db/index.js')
+    const close = () => new Promise((resolve, reject) => dbModule.db.close(err => err ? reject(err) : resolve()))
+    dbModule.initializeDatabase(dataDir)
+    const { handlers } = installStubs({ dbModule })
+    const release = f95page('true', spoiler('Changelog', '<b>v2.0</b><br>Older notes') + bodyWithMega)
+    const freshPost = f95page('true', bodyWithMega)
+    const fetchThread = vi.fn()
+      .mockResolvedValueOnce({ ok: true, text: async () => release })
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ok: true, text: async () => freshPost })
+    vi.stubGlobal('fetch', fetchThread)
+
+    try {
+      fresh('../electron/ipc/updateLinks.js')()
+      const params = { threadId: '308445' }
+      await handlers.get('update-links-get')(null, params)
+      await close()
+      dbModule.initializeDatabase(dataDir)
+      fresh('../electron/ipc/updateLinks.js')()
+      const read = handlers.get('f95-changelog-cache-get')
+      const update = handlers.get('update-links-get')
+      const snapshot = await read(null, params)
+      expect(snapshot).toEqual({
+        changelog: 'v2.0\nOlder notes', version: 'v21.0.0 wip.8194', fetchedAt: expect.any(Number),
+      })
+      expect(fetchThread).toHaveBeenCalledOnce()
+
+      expect(await update(null, { ...params, force: true })).toMatchObject({ ok: false, error: 'offline' })
+      expect(await read(null, params)).toEqual(snapshot)
+      expect(await update(null, { ...params, force: true })).toMatchObject({ ok: true, changelog: '' })
+      expect(await read(null, params)).toMatchObject({ changelog: '' })
+    } finally {
+      await close()
+      fs.rmSync(dataDir, { recursive: true, force: true })
+    }
+  })
+
+  it('shares an in-flight F95 request with a simultaneous forced refresh', async () => {
+    installStubs()
+    const updateLinks = fresh('../electron/ipc/updateLinks.js')
+    const html = f95page('true', spoiler('Changelog', 'Shared') + bodyWithMega)
+    const fetchThread = vi.fn(async () => ({ ok: true, text: async () => html }))
+    vi.stubGlobal('fetch', fetchThread)
+
+    const results = await Promise.all([
+      updateLinks.getUpdateLinks('308445'),
+      updateLinks.getUpdateLinks('308445', { force: true }),
+    ])
+    expect(results.map(result => result.changelog)).toEqual(['Shared', 'Shared'])
     expect(fetchThread).toHaveBeenCalledOnce()
   })
 

@@ -539,6 +539,17 @@ const initializeDatabase = (dataDir) => {
         UNIQUE (record_id, original_url)
       );
     `);
+    // Thread IDs are shared by Library, Browse and Wishlist. Keep the
+    // locally fetched snapshot independent of catalog refreshes.
+    db.run(`
+      CREATE TABLE IF NOT EXISTS f95_changelog_cache
+      (
+        f95_id INTEGER PRIMARY KEY,
+        changelog TEXT NOT NULL,
+        version TEXT NOT NULL,
+        fetched_at INTEGER NOT NULL
+      );
+    `);
     db.run(`CREATE INDEX IF NOT EXISTS idx_media_assets_record_type ON media_assets(record_id, asset_type);`);
     db.run(`
       CREATE TABLE IF NOT EXISTS wishlist_entries

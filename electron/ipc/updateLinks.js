@@ -20,6 +20,8 @@ const { ipcMain, session } = require("electron");
 
 const accountStore = require("../accounts/accountStore");
 const appLog = require("../appLog");
+const dbIndex = require("../db/index");
+const { withWriteLock } = require("../db/writeLock");
 const { parseThreadDownloads } = require("../downloads/f95ThreadParser");
 const { selectDownloadableLinks } = require("../downloads/groupClassifier");
 const forumWindowFetch = require("../downloads/forumWindowFetch");
@@ -40,6 +42,8 @@ const SUPPORTED_HOSTS = new Set(supportedHostIds());
 
 // f95:{id} -> { at, payload }
 const cache = new Map();
+// About and the mirror picker can open together and share the same fetch.
+const pending = new Map();
 
 const cacheKey = (threadId) => `f95:${String(threadId)}`;
 
@@ -167,6 +171,34 @@ async function fetchThreadHtml(threadId) {
   }
 }
 
+// Keep one current snapshot even when the author removes the whole log.
+// The write lock keeps this outside other features' SQLite transactions.
+function saveChangelog({ threadId, version, changelog, fetchedAt }) {
+  const db = dbIndex.db;
+  if (!db) return Promise.resolve();
+  return withWriteLock("f95.saveChangelog", () => new Promise((resolve, reject) => {
+    db.run(`
+      INSERT INTO f95_changelog_cache (f95_id, changelog, version, fetched_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(f95_id) DO UPDATE SET
+        changelog = excluded.changelog, version = excluded.version, fetched_at = excluded.fetched_at
+    `, [threadId, changelog, version, fetchedAt], (err) => err ? reject(err) : resolve());
+  }));
+}
+
+// Reading About should only need the saved text, even offline.
+function readChangelog(threadId) {
+  const db = dbIndex.db;
+  if (!db || !/^[1-9]\d*$/.test(String(threadId))) return Promise.resolve(null);
+  return new Promise((resolve, reject) => {
+    db.get(
+      "SELECT changelog, version, fetched_at AS fetchedAt FROM f95_changelog_cache WHERE f95_id = ?",
+      [threadId],
+      (err, row) => err ? reject(err) : resolve(row || null),
+    );
+  });
+}
+
 /**
  * Download links for one thread, filtered to what this machine can use.
  *
@@ -176,9 +208,22 @@ async function fetchThreadHtml(threadId) {
  */
 async function getUpdateLinks(threadId, { force = false } = {}) {
   const key = cacheKey(threadId);
+  if (pending.has(key)) return pending.get(key);
   if (!force && cache.has(key)) {
     return { ...cache.get(key).payload, cached: true };
   }
+
+  const request = fetchUpdateLinks(threadId);
+  pending.set(key, request);
+  try {
+    return await request;
+  } finally {
+    pending.delete(key);
+  }
+}
+
+// A single successful thread read supplies both the mirrors and offline notes.
+async function fetchUpdateLinks(threadId) {
 
   // Same one-line summary the LC side logs; per-stage ms live in the
   // ses.fetch / window lines above, the total pairs the two for comparison.
@@ -291,7 +336,13 @@ async function getUpdateLinks(threadId, { force = false } = {}) {
     fetchedAt: Date.now(),
   };
 
-  cache.set(key, { at: Date.now(), payload });
+  try {
+    await saveChangelog(payload);
+  } catch (err) {
+    // A cache write failure must not hide the links the user just fetched.
+    console.warn(`Could not save F95 changelog for thread ${threadId}:`, err.message || err);
+  }
+  cache.set(cacheKey(threadId), { at: Date.now(), payload });
   // Same one-line summary the LC side appends; per-stage ms live in the
   // ses.fetch / window lines above, the total pairs the two for comparison.
   appLog.write("f95-links", {
@@ -306,6 +357,9 @@ async function getUpdateLinks(threadId, { force = false } = {}) {
 }
 
 function registerUpdateLinkHandlers() {
+  // About can show a thread's last successful snapshot before contacting F95.
+  ipcMain.handle("f95-changelog-cache-get", (_event, { threadId } = {}) => readChangelog(threadId));
+
   ipcMain.handle("update-links-get", async (event, { threadId, force = false } = {}) => {
     try {
       if (!threadId) return { ok: false, error: "No F95 thread id for this game" };

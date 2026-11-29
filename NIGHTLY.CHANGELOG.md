@@ -23,6 +23,7 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 
 ### Added
 - A game's About panel now shows the changelog from its linked F95zone thread.
+- F95zone changelogs are saved locally and display a short preview with an option to expand the full thread history.
 - Category fields in the Banner Editor can show only visual novels, displaying VN/Visual Novel as VN and hiding other categories without changing game metadata.
 - The main window's Back/Forward shortcuts share one history. Side buttons respect custom bindings, restore filters, and leave open dialogs in place.
 - Notification center in both header layouts shows full details and actions, with individual/all-read controls and the latest 100 notifications retained across restarts. Popup expiry or dismissal no longer loses the message.

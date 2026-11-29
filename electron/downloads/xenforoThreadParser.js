@@ -595,7 +595,7 @@ function versionFromTitle(title) {
   return "Unknown";
 }
 
-const CHANGELOG_TITLE = /^(?:changes?[\s-]*logs?|version history)\s*:?\s*$/i;
+const CHANGELOG_TITLE = /^(?:changes?[\s-]*logs?|version history)(?:[ \t]+((?:v(?:ersion)?\s*)?\d+(?:\.\d+)*[a-z]?))?\s*:?\s*$/i;
 const POST_SECTION = /^(?:overview|developer notes?|install(?:ation)?(?: instructions)?|downloads?(?: links?)?|screens(?:hots)?|previews?|extras?|patches|translations?)\s*:?\s*$/i;
 const SPOILER_TITLE = /<span\b[^>]*\bbbCodeSpoiler-button-title\b[^>]*>([\s\S]*?)<\/span>/i;
 
@@ -618,30 +618,48 @@ function changelogText(html) {
     .trim();
 }
 
-// Posters either name the spoiler itself or put a heading before the release
-// notes. Bound the inline form by the next standard post heading.
+// Inline headings and named spoilers can coexist in the same post. Process
+// them in post order and skip markers inside a spoiler we already consumed.
 function extractChangelog(body) {
+  const markers = [];
   const spoilers = /<button\b[^>]*\bbbCodeSpoiler-button\b[^>]*>([\s\S]*?)<\/button>\s*<div\b[^>]*\bbbCodeSpoiler-content\b[^>]*>/gi;
   for (const opening of body.matchAll(spoilers)) {
-    if (!CHANGELOG_TITLE.test(stripTags(opening[1].match(SPOILER_TITLE)?.[1]))) continue;
+    const label = stripTags(opening[1].match(SPOILER_TITLE)?.[1]);
+    const title = label.match(CHANGELOG_TITLE);
+    if (!title && !POST_SECTION.test(label)) continue;
     const start = opening.index + opening[0].length;
-    return changelogText(body.slice(start, findDivEnd(body, start)));
+    markers.push({ index: opening.index, start, end: findDivEnd(body, start), divider: !title, version: title?.[1] });
   }
 
-  let start = null;
-  let end = body.length;
   const headings = /<(b|strong|h[1-6])\b[^>]*>([\s\S]*?)<\/\1>|<span\b[^>]*>([^<]*)<\/span>|(?:^|<br\s*\/?>)\s*([a-z][a-z \t-]*:?)\s*(?=<br\s*\/?>)/gi;
   for (const heading of body.matchAll(headings)) {
-    const title = stripTags(heading[2] ?? heading[3] ?? heading[4]);
-    if (start === null && CHANGELOG_TITLE.test(title)) {
-      start = heading.index + heading[0].length;
-    } else if (start !== null && POST_SECTION.test(title)) {
-      end = heading.index;
-      break;
+    const label = stripTags(heading[2] ?? heading[3] ?? heading[4]);
+    const title = label.match(CHANGELOG_TITLE);
+    if (!title && !POST_SECTION.test(label)) continue;
+    markers.push({ index: heading.index, start: heading.index + heading[0].length, divider: !title, version: title?.[1] });
+  }
+
+  const sections = [];
+  let inline = null;
+  let skipUntil = 0;
+  for (const marker of markers.sort((a, b) => a.index - b.index)) {
+    if (marker.index < skipUntil) continue;
+    if (inline) sections.push({ ...inline, end: marker.index });
+
+    if (marker.end !== undefined) {
+      skipUntil = marker.end;
+      if (!marker.divider) sections.push(marker);
+      inline = inline && !marker.divider ? { start: marker.end } : null;
+    } else {
+      inline = marker.divider ? null : marker;
     }
   }
-  if (start === null) return "";
-  return changelogText(body.slice(start, end).replace(/^(?:\s|<\/span>)*:\s*/i, ""));
+  if (inline) sections.push({ ...inline, end: body.length });
+
+  return sections.map(({ start, end, version }) => {
+    const text = changelogText(body.slice(start, end).replace(/^(?:\s|<\/span>)*:\s*/i, ""));
+    return text && version && text.split("\n", 1)[0] !== version ? version + "\n" + text : text;
+  }).filter(Boolean).join("\n\n");
 }
 
 /**

@@ -8,6 +8,7 @@ beforeEach(() => {
     getPreviews: vi.fn(async () => []),
     getConfig: vi.fn(async () => ({})),
     onGameUpdated: vi.fn(() => () => {}),
+    getCachedF95Changelog: vi.fn(async () => null),
     updateLinksGet: vi.fn(async () => ({ ok: true, changelog: 'v2.0\nFixed saves' })),
   }
 })
@@ -39,4 +40,63 @@ test('About skips the F95 request for an unlinked game', async () => {
   await renderGame({ overview: 'Example description' })
   expect(window.electronAPI.updateLinksGet).not.toHaveBeenCalled()
   expect(screen.queryByText('Changelog')).toBeNull()
+})
+
+test('About shows a fresh local snapshot and expands the original version history', async () => {
+  window.electronAPI.getCachedF95Changelog.mockResolvedValueOnce({
+    version: 'v2.0', fetchedAt: Date.now(), changelog: 'v1.0\nFirst release\n\nv2.0\nFixed saves',
+  })
+  await renderGame({ f95_id: 42, latestVersion: '2.0' })
+  expect(window.electronAPI.getCachedF95Changelog).toHaveBeenCalledWith({ threadId: 42 })
+  expect(window.electronAPI.updateLinksGet).not.toHaveBeenCalled()
+  expect(screen.getByText('v2.0 Fixed saves')).toBeTruthy()
+  expect(screen.queryByText(/First release/)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Show full changelog' }))
+  expect(screen.getByText('v1.0 First release v2.0 Fixed saves')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Show less' }))
+  expect(screen.queryByText(/First release/)).toBeNull()
+})
+
+test('About shows cached notes while quietly checking a newer catalog version', async () => {
+  window.electronAPI.getCachedF95Changelog.mockResolvedValueOnce({
+    version: 'v1.0', fetchedAt: Date.now() - 10 * 60 * 1000, changelog: 'v1.0\nFirst release',
+  })
+  let finish
+  window.electronAPI.updateLinksGet.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  await renderGame({ f95_id: 42, latestVersion: '2.0' })
+  expect(screen.getByText('v1.0 First release')).toBeTruthy()
+  expect(window.electronAPI.updateLinksGet).toHaveBeenCalledWith({ threadId: 42, force: true })
+  await act(async () => { finish({ ok: true, version: 'v2.0', changelog: 'v2.0\nFixed saves' }) })
+  expect(screen.getByText('v2.0 Fixed saves')).toBeTruthy()
+  expect(screen.queryByText(/First release/)).toBeNull()
+})
+
+test('About keeps the saved snapshot if revalidation fails', async () => {
+  window.electronAPI.getCachedF95Changelog.mockResolvedValueOnce({
+    version: '', fetchedAt: Date.now() - 25 * 60 * 60 * 1000, changelog: 'Saved offline',
+  })
+  window.electronAPI.updateLinksGet.mockRejectedValueOnce(new Error('offline'))
+  await renderGame({ f95_id: 42 })
+  expect(screen.getByText('Saved offline')).toBeTruthy()
+  expect(window.electronAPI.updateLinksGet).toHaveBeenCalledWith({ threadId: 42, force: true })
+})
+
+test('About treats a fresh empty snapshot as a successful lookup', async () => {
+  window.electronAPI.getCachedF95Changelog.mockResolvedValueOnce({
+    version: '', fetchedAt: Date.now(), changelog: '',
+  })
+  await renderGame({ f95_id: 42 })
+  expect(window.electronAPI.updateLinksGet).not.toHaveBeenCalled()
+  expect(screen.queryByText('Changelog')).toBeNull()
+})
+
+test('About folds a long changelog without recognizable version headings', async () => {
+  window.electronAPI.getCachedF95Changelog.mockResolvedValueOnce({
+    version: '', fetchedAt: Date.now(), changelog: Array.from({ length: 12 }, (_, i) => 'Change entry ' + i).join('\n'),
+  })
+  await renderGame({ f95_id: 42 })
+  expect(screen.getByText(/Change entry 0/)).toBeTruthy()
+  expect(screen.queryByText(/Change entry 11/)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Show full changelog' }))
+  expect(screen.getByText(/Change entry 11/)).toBeTruthy()
 })
