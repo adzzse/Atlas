@@ -86,7 +86,8 @@ const TopNav = ({
   return (
     <div className="flex items-center gap-1 h-full -webkit-app-region-no-drag">
       {groupItems.map((item) => {
-        const isActive = navItemIsActive(item.name, { libraryMode, favoritesActive, collectionsActive, downloadsActive, selected })
+        const isAbout = item.name === 'About'
+        const isActive = !isAbout && navItemIsActive(item.name, { libraryMode, favoritesActive, collectionsActive, downloadsActive, selected })
         const buttonContent = (
           <>
             {showIcon && (
@@ -105,9 +106,11 @@ const TopNav = ({
             )}
           </>
         )
-        const buttonClassName = `group btn-shadow btn-glow flex items-center justify-center gap-1.5 rounded-buttonTheme transition-colors ${
+        const stateClassName = isActive ? 'nav-glow bg-accent text-white active' : 'text-text hover:bg-tertiary'
+        const effectClassName = isAbout ? 'header-icon-button text-text' : `group btn-shadow btn-glow transition-colors ${stateClassName}`
+        const buttonClassName = `flex items-center justify-center gap-1.5 rounded-buttonTheme ${
           showText ? 'h-8 px-2.5' : 'w-8 h-8'
-        } ${isActive ? 'nav-glow bg-accent text-white active' : 'text-text hover:bg-tertiary'}`
+        } ${effectClassName}`
         if (item.name === 'Add') {
           return (
             <ImporterSourceMenu key={item.name} placement="topnav" onSelect={openImporterSource}>

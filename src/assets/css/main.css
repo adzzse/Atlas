@@ -425,6 +425,22 @@ html[data-nav-icon-glow="on"] .nav-icon-fx.selected {
   box-shadow: var(--button-glow);
 }
 
+/* Header utility icons use a quiet fill even when the theme enables button glow. */
+.header-icon-button {
+  transition: background-color 120ms ease;
+}
+.header-icon-button:hover {
+  background-color: color-mix(in srgb, var(--color-text) 8%, transparent);
+}
+.header-icon-button:active,
+.header-icon-button[aria-expanded="true"] {
+  background-color: color-mix(in srgb, var(--color-text) 14%, transparent);
+}
+.header-icon-button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
 /* Text effects (DEFAULT_TEXT_EFFECTS in themes.js) — .text-shadow-fx is a
    PERMANENT effect (text-shadow doesn't have a meaningful "always vs.
    on-state" split the way box-shadow's spread does, but per the product

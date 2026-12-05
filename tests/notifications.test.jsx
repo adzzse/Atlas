@@ -124,6 +124,16 @@ describe('notification history', () => {
     expect(restored.state.unreadCount).toBe(2)
   })
 
+  it('restores old up-to-date results as read while keeping actionable updates unread', () => {
+    window.localStorage.setItem('atlas-notifications', JSON.stringify([
+      { id: 'app-update', title: 'Atlas Update', variant: 'success', message: 'Atlas is up to date.', read: false },
+      { id: 'upstream-nightly', title: 'Upstream Nightly updated', message: 'Release available.', read: false },
+    ]))
+    const store = mountNotifications()
+    expect(store.state.notifications[0]).toMatchObject({ message: 'Atlas is up to date.', read: true })
+    expect(store.state.unreadCount).toBe(1)
+  })
+
   it('bounds saved history and recovers from malformed or unavailable storage', () => {
     window.localStorage.setItem('atlas-notifications', 'invalid JSON')
     const store = mountNotifications()
@@ -149,17 +159,48 @@ describe('notification center', () => {
     act(() => {
       for (let i = 1; i <= 4; i++) store.api.info(`Notice ${i}`, { message: `Full detail ${i}` })
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Notifications (4 unread)' }))
+    const trigger = screen.getByRole('button', { name: 'Notifications (4 unread)' })
+    expect(trigger.classList.contains('header-icon-button')).toBe(true)
+    expect(trigger.classList.contains('btn-glow')).toBe(false)
+    fireEvent.click(trigger)
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
     const panel = within(screen.getByRole('region', { name: 'Notifications' }))
     expect(panel.getAllByRole('listitem')).toHaveLength(4)
+    expect(panel.queryByText(/Latest 100 notifications/)).toBeNull()
     expect(panel.getAllByRole('listitem')[0].textContent).toContain('Notice 4')
     expect(panel.getByText('Full detail 1')).toBeTruthy()
     fireEvent.click(panel.getAllByRole('button', { name: 'Mark as read' })[0])
     expect(screen.getByRole('button', { name: 'Notifications (3 unread)' })).toBeTruthy()
     fireEvent.click(panel.getByRole('button', { name: 'Mark all as read' }))
     expect(screen.getByRole('button', { name: 'Notifications' })).toBeTruthy()
-    expect(panel.getAllByText('Read')).toHaveLength(4)
+    expect(panel.queryByRole('button', { name: 'Mark as read' })).toBeNull()
+    expect(store.state.notifications).toHaveLength(4)
     expect(panel.getByRole('button', { name: 'Mark all as read' }).disabled).toBe(true)
+  })
+
+  it('deletes an individual notice from the panel, visible stack and saved history', () => {
+    vi.useFakeTimers()
+    const store = mountNotifications(<NotificationCenter />)
+    const onDismiss = vi.fn()
+    act(() => {
+      store.api.info('Keep this notice')
+      store.api.success('Delete this notice', { duration: 1000, onDismiss })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications (2 unread)' }))
+    const panel = within(screen.getByRole('region', { name: 'Notifications' }))
+    const row = panel.getAllByRole('listitem')[0]
+    const deleteButton = within(row).getByRole('button', { name: 'Delete notification: Delete this notice' })
+    deleteButton.focus()
+    fireEvent.click(deleteButton)
+    expect(document.activeElement).toBe(screen.getByRole('region', { name: 'Notifications' }))
+    expect(panel.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.queryByText('Delete this notice')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Notifications (1 unread)' })).toBeTruthy()
+    act(() => vi.advanceTimersByTime(1000))
+    expect(onDismiss).toHaveBeenCalledOnce()
+    store.unmount()
+    const restored = mountNotifications()
+    expect(restored.state.notifications.map(({ title }) => title)).toEqual(['Keep this notice'])
   })
 
   it('keeps the current action and its busy state available after the popup closes', () => {
@@ -205,6 +246,25 @@ describe('notification center', () => {
 
 describe('Windows taskbar badge', () => {
   afterEach(() => { delete navigator.setAppBadge; vi.unstubAllGlobals() })
+
+  it('keeps quiet update states visible without raising either badge', () => {
+    const setAppBadge = vi.fn().mockResolvedValue()
+    Object.defineProperty(navigator, 'setAppBadge', { configurable: true, value: setAppBadge })
+    vi.stubGlobal('electronAPI', {
+      isWindows: () => true,
+      onWindowVisibilityChanged: (callback) => { callback(true); return () => {} },
+    })
+    const store = mountNotifications(<NotificationCenter />)
+    act(() => store.api.info('Atlas Update', { id: 'app-update', message: 'Checking for updates...', read: true }))
+    expect(screen.getByRole('button', { name: 'Notifications' })).toBeTruthy()
+    act(() => store.api.success('Atlas Update', { id: 'app-update', message: 'Atlas is up to date.', read: true }))
+    expect(screen.getByText('Atlas is up to date.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Notifications' })).toBeTruthy()
+    expect(setAppBadge.mock.calls).toEqual([[0]])
+    act(() => store.api.info('Atlas Update', { id: 'app-update', message: 'Atlas 1.0 is available.' }))
+    expect(screen.getByRole('button', { name: 'Notifications (1 unread)' })).toBeTruthy()
+    expect(setAppBadge.mock.calls).toEqual([[0], [1]])
+  })
 
   it('matches the restored unread count and updates when notices are read or added', () => {
     const setAppBadge = vi.fn().mockResolvedValue()

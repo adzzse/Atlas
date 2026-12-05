@@ -26,7 +26,9 @@ function readHistory() {
         id: n.id, title: n.title, message: n.message,
         variant: typeof n.variant === 'string' ? n.variant : 'info',
         createdAt: Number.isFinite(n.createdAt) && Number.isFinite(new Date(n.createdAt).getTime()) ? n.createdAt : Date.now(),
-        read: n.read === true, visible: false,
+        // Older builds counted the routine up-to-date result as unread.
+        read: n.read === true || (n.id === 'app-update' && n.message === 'Atlas is up to date.'),
+        visible: false,
       }))
   } catch { return [] }
 }
@@ -89,7 +91,7 @@ export function ToastProvider({ children }) {
 
   // Create or update a toast. Pass an existing `id` to update in place.
   // Options: { id, variant, title, message, action:{label,onClick,busy},
-  //            progress (0-100|null), dismissible, duration (ms, 0 = sticky) }
+  //            progress (0-100|null), dismissible, duration (ms, 0 = sticky), read }
   const notify = useCallback((opts = {}) => {
     const id = opts.id || nextId()
     if (typeof opts.onDismiss === 'function') dismissCallbacks.current.set(id, opts.onDismiss)
@@ -110,7 +112,9 @@ export function ToastProvider({ children }) {
       }
       const next = { ...base, ...opts, id, visible: true }
       // Callback/progress refreshes must not turn an already-read notice unread again.
-      if (next.title !== base.title || next.message !== base.message || next.variant !== base.variant) next.read = false
+      if (next.title !== base.title || next.message !== base.message || next.variant !== base.variant) {
+        next.read = opts.read === true
+      }
       let out
       if (existingIdx >= 0) {
         out = list.slice()
@@ -143,14 +147,20 @@ export function ToastProvider({ children }) {
     setToasts((list) => list.map((t) => t.read ? t : { ...t, read: true }))
   }, [])
 
+  // Reuse dismissal so a live producer can close its notice and release its timer.
+  const deleteNotification = useCallback((id) => {
+    dismiss(id)
+    setToasts((list) => list.filter((t) => t.id !== id))
+  }, [dismiss])
+
   const value = useMemo(() => ({ notify, dismiss, info, success, warning, error }),
     [notify, dismiss, info, success, warning, error])
   // Separate contexts keep useToast stable: update effects depend on it and would otherwise loop.
   const notifications = useMemo(() => ({
     notifications: toasts,
     unreadCount,
-    markRead, markAllRead,
-  }), [toasts, unreadCount, markRead, markAllRead])
+    markRead, markAllRead, deleteNotification,
+  }), [toasts, unreadCount, markRead, markAllRead, deleteNotification])
 
   // Cap visible toasts; keep the newest MAX_VISIBLE (older ones drop off the
   // top of the stack). They aren't destroyed from state churn — we just render

@@ -5,7 +5,7 @@ import { Toast } from './ToastViewport.jsx'
 
 // Keep history reachable in either navigation layout, outside the draggable header's stacking context.
 export default function NotificationCenter() {
-  const { notifications, unreadCount, markRead, markAllRead } = useNotifications()
+  const { notifications, unreadCount, markRead, markAllRead, deleteNotification } = useNotifications()
   const [open, setOpen] = useState(false)
   const triggerRef = useRef(null)
   const panelRef = useRef(null)
@@ -44,9 +44,9 @@ export default function NotificationCenter() {
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         onClick={() => setOpen((value) => !value)}
-        className="relative btn-shadow btn-glow w-7 h-7 flex items-center justify-center rounded-buttonTheme text-text hover:bg-tertiary transition-colors -webkit-app-region-no-drag focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        className="header-icon-button relative w-7 h-7 flex items-center justify-center rounded-buttonTheme text-text -webkit-app-region-no-drag"
       >
-        <i className="fas fa-bell nav-icon-fx" aria-hidden="true" />
+        <i className="fas fa-bell" aria-hidden="true" />
         {unreadCount > 0 && (
           <span className="absolute -right-1 -top-1 min-w-[16px] px-1 rounded-full bg-accent text-white text-[10px] leading-4" aria-hidden="true">{unreadCount}</span>
         )}
@@ -60,11 +60,8 @@ export default function NotificationCenter() {
           tabIndex={-1}
           className="fixed top-[76px] right-4 z-[70] w-[400px] max-w-[calc(100vw-32px)] max-h-[70vh] flex flex-col bg-secondary border border-border rounded-buttonTheme shadow-2xl text-text"
         >
-          <div className="flex items-center gap-3 px-4 py-3 border-b border-border">
-            <div className="flex-1">
-              <h2 className="text-sm font-semibold">Notifications</h2>
-              <p className="text-xs text-muted">{unreadCount} unread · Latest 100 notifications</p>
-            </div>
+          <div className="flex items-center gap-3 px-3 py-2 border-b border-border">
+            <h2 className="flex-1 text-sm font-semibold">Notifications</h2>
             <button type="button" disabled={!unreadCount} onClick={markAllRead} className="text-xs text-accent hover:underline disabled:opacity-50 disabled:no-underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
               Mark all as read
             </button>
@@ -75,16 +72,33 @@ export default function NotificationCenter() {
           {notifications.length === 0 ? (
             <p className="p-6 text-sm text-muted text-center">No notifications yet.</p>
           ) : (
-            <ol className="overflow-y-auto min-h-0 p-3 space-y-3">
+            <ol className="overflow-y-auto min-h-0 p-2 space-y-1.5">
               {[...notifications].reverse().map((notice) => (
                 <li key={notice.id}>
-                  <Toast toast={notice} />
-                  <div className="flex items-center justify-between gap-3 px-1 pt-1 text-xs text-muted">
-                    <time dateTime={new Date(notice.createdAt).toISOString()}>{new Date(notice.createdAt).toLocaleString()}</time>
-                    {notice.read ? <span>Read</span> : (
-                      <button type="button" onClick={() => markRead(notice.id)} className="shrink-0 text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">Mark as read</button>
+                  <Toast
+                    toast={notice}
+                    footer={(
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted">
+                        <time className="mr-auto" dateTime={new Date(notice.createdAt).toISOString()}>{new Date(notice.createdAt).toLocaleString()}</time>
+                        {!notice.read && (
+                          <button type="button" onClick={() => markRead(notice.id)} className="shrink-0 text-accent hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">Mark as read</button>
+                        )}
+                        <button
+                          type="button"
+                          title="Delete notification"
+                          aria-label={notice.title ? `Delete notification: ${notice.title}` : 'Delete notification'}
+                          onClick={() => {
+                            deleteNotification(notice.id)
+                            // The focused button disappears with its row.
+                            panelRef.current?.focus({ preventScroll: true })
+                          }}
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-buttonTheme hover:text-danger focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+                        >
+                          <i className="fas fa-trash" aria-hidden="true" />
+                        </button>
+                      </div>
                     )}
-                  </div>
+                  />
                 </li>
               ))}
             </ol>

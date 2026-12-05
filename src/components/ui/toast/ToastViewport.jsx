@@ -11,7 +11,7 @@ const VARIANT_META = {
 }
 
 // History uses the same content/actions as popups, without announcing every saved item as new.
-export function Toast({ toast, onDismiss }) {
+export function Toast({ toast, onDismiss, footer }) {
   const meta = VARIANT_META[toast.variant] || VARIANT_META.info
   const hasProgress = typeof toast.progress === 'number' && toast.progress !== null
   const action = toast.action
@@ -20,17 +20,17 @@ export function Toast({ toast, onDismiss }) {
     <div
       role={onDismiss ? 'status' : undefined}
       aria-live={onDismiss ? 'polite' : undefined}
-      className={`pointer-events-auto ${onDismiss ? 'w-[340px] max-w-[calc(100vw-32px)]' : 'w-full'} bg-primary border border-border rounded-buttonTheme shadow-lg overflow-hidden`}
+      className={`pointer-events-auto ${onDismiss ? 'w-[340px] max-w-[calc(100vw-32px)] shadow-lg' : 'w-full'} bg-primary border border-border rounded-buttonTheme overflow-hidden`}
       style={{ borderLeft: `3px solid ${meta.accent}` }}
     >
-      <div className="flex items-start gap-2 px-3 py-2">
+      <div className={`flex items-start gap-2 ${onDismiss ? 'px-3 py-2' : 'px-2.5 py-1.5 leading-snug'}`}>
         <i className={`${meta.icon} mt-[2px] text-[13px]`} style={{ color: meta.accent }} aria-hidden="true"></i>
         <div className="min-w-0 flex-1">
           {toast.title && <div className={`text-[13px] font-semibold text-text ${onDismiss ? 'truncate' : 'break-words'}`}>{toast.title}</div>}
           {toast.message && <div className="text-[12px] text-muted mt-0.5 break-words whitespace-pre-wrap">{toast.message}</div>}
 
           {(action || hasProgress) && (
-            <div className="mt-2 flex items-center gap-2">
+            <div className={`flex items-center gap-2 ${onDismiss ? 'mt-2' : 'mt-1'}`}>
               {hasProgress && (
                 <div className="flex-1 h-1.5 rounded bg-tertiary overflow-hidden">
                   <div
@@ -52,6 +52,7 @@ export function Toast({ toast, onDismiss }) {
               )}
             </div>
           )}
+          {footer}
         </div>
 
         {onDismiss && toast.dismissible !== false && (

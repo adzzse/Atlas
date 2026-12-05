@@ -9,6 +9,8 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 ## Fork — unreleased
 
 ### Fixed
+- The Notifications and About buttons use a subtle theme-aware hover fill and a clear keyboard focus outline.
+- Checking for Atlas updates and getting an up-to-date result no longer adds to the unread badges.
 - The Windows taskbar badge follows the Atlas notification center, including after restoring from the tray. Embedded forum pages can no longer overwrite it.
 - Mouse Back/Forward buttons now work over the main window's web content, where Chromium delivers side-button mouse events without an app command.
 - LewdCorner tier detection uses the bundled site configuration. The personal binary update feed is unchanged.
@@ -23,6 +25,7 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 - Windows games that require administrator access now fall back to the Windows UAC prompt when direct launch is denied. Launch errors are shown on the detail page instead of silently reporting success.
 
 ### Added
+- The notification center has a more compact layout and lets you delete individual notifications.
 - A game's About panel now shows the changelog from its linked F95zone thread.
 - F95zone changelogs are saved locally and display a short preview with an option to expand the full thread history.
 - Updates can fetch F95zone changelogs for the whole library in one run.
