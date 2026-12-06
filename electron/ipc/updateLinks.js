@@ -343,6 +343,7 @@ async function fetchUpdateLinks(threadId, reuseSession) {
     // Same contract for builds refused on platform. Platform is its own axis now,
     // so these vanish from the list unless something says so.
     hiddenPlatform: selection.hiddenPlatform,
+    multipleBuilds: selection.multipleBuilds,
     // Counted rather than listed: useful as "12 links were for other
     // platforms" without cluttering the modal.
     rejectedCount: selection.rejected.length,

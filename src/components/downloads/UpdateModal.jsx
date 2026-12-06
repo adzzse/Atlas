@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { useEscapeKey } from '../../hooks/useEscapeKey.js'
 import HostIcon from './HostIcon.jsx'
 import { buildThreadUrl, threadUrlForGame } from './threadUrl.js'
-import { buildDownloadOptions } from './linkSections.js'
+import { buildDownloadOptions, versionForBuild } from './linkSections.js'
 
 // ── Update modal ─────────────────────────────────────────────────────────────
 //
@@ -91,6 +91,9 @@ export default function UpdateModal({ game, open, onClose, onQueued, session = n
   // linkSections.js: the choice is which build first, which mirror second, and a
   // flat list made "Season 1" and the current build look interchangeable.
   const options = buildDownloadOptions(data?.links)
+  // Platform filtering can leave one visible build from a multi-build thread.
+  // Its install still needs to default to Add because the target is unknown.
+  const separateBuilds = data?.multipleBuilds === true || options.length > 1
   // threadUrlForGame owns the field-name variance; the only thing added here is
   // the freshly fetched thread id, which the modal has and the record may not.
   // The thread button follows the open tab. data.threadId is that tab's own
@@ -176,6 +179,9 @@ export default function UpdateModal({ game, open, onClose, onQueued, session = n
   // Resolving opens a real browser window where the user clears F95's gate
   // themselves. Atlas reads the destination and queues it.
   const queueDownload = async (link, url, host) => {
+    const latestVersion = game?.latestVersion || game?.latest_version || ''
+    const threadVersion = data?.version && data.version !== 'Unknown' ? data.version : latestVersion
+    const buildNames = [...options.map(({ name }) => name), ...(data?.hiddenPlatform?.builds || [])]
     const queued = await window.electronAPI.downloadsEnqueue?.({
         // Every browse row already knows whether it is in the library:
         // local_record_id is projected as localRecordId in all four branches of
@@ -200,7 +206,7 @@ export default function UpdateModal({ game, open, onClose, onQueued, session = n
         catalogRef: game?.catalog_ref ?? game?.record_id ?? null,
         title,
         creator: game?.creator || '',
-        version: game?.latestVersion || game?.latest_version || '',
+        version: separateBuilds ? versionForBuild(link, threadVersion, buildNames) : latestVersion,
         url,
         host,
         source: activeSource === 'lewdcorner' ? 'lewdcorner' : 'f95',
@@ -215,11 +221,7 @@ export default function UpdateModal({ game, open, onClose, onQueued, session = n
         // section is part of the label: a repack and the part it sits under
         // would otherwise queue as two identical rows.
         buildLabel: [link.group, link.section].filter(Boolean).join(' \u00b7 '),
-        // Left as 'replace'. A Browse row's record_id is a synthetic `catalog:…`
-        // string rather than null, so testing it here was wrong — the main
-        // process normalises the id and downgrades this to 'add' when there is no
-        // library record, which keeps that rule in one place.
-        onComplete: 'replace',
+        onComplete: separateBuilds ? 'add' : 'replace',
       })
       if (queued?.success) {
         setFolderChoices(null)
@@ -459,9 +461,8 @@ export default function UpdateModal({ game, open, onClose, onQueued, session = n
               </p>
               {options.map((option) => (
                 <div key={`${option.title}|${option.section}`} className="space-y-1.5">
-                  {/* The build label only appears when there is a build to choose
-                      between. With one option it is a caption on a list that has
-                      no alternative, which is noise.
+                  {/* A heading identifies the selected build when there are
+                      alternatives, including builds hidden by platform filtering.
 
                       There is deliberately no "not the current build" warning any
                       more. It was written for the flat list, where nothing else
@@ -473,7 +474,7 @@ export default function UpdateModal({ game, open, onClose, onQueued, session = n
                       the only option: the explanation underneath is about a
                       specific build, and an unnamed one reads as a statement
                       about the whole thread. */}
-                  {(options.length > 1 || option.unsupported) && (
+                  {(separateBuilds || option.unsupported) && (
                     <div className="flex items-baseline gap-2 pt-1">
                       {/* `name` is the heading with the platform prefix off:
                           the badge beside it already names the platforms, so

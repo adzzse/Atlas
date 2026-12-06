@@ -68,6 +68,45 @@ describe('story parts vs archive fragments', () => {
 })
 
 describe('the extras divider does not latch across builds', () => {
+  it('keeps the Forbidden Thoughts builds and Chapter 1 repack visible around an inline mod', () => {
+    const out = parseThreadDownloads(wrap(
+      '<b><span>DOWNLOAD</span><br><span>Chapter 2</span></b><br>' +
+      '<b>Win/Linux</b>: ' + mirrors('ch2') + '<br>' +
+      '<b>Chapter 1 &amp; Side Stories</b><br>' +
+      '<div class="bbCodeSpoiler"><button class="bbCodeSpoiler-button">Spoiler</button>' +
+      '<div class="bbCodeSpoiler-content"><div class="bbCodeBlock-content">' +
+      '<b>Chapter 1 (v0.4.5)</b><br><b>Win/Linux</b>: ' + mirrors('ch1') + '<br>' +
+      '<b>Compressed</b><br><b>Win/Linux</b>: ' + mirrors('ch1-compressed') + '<br>' +
+      '<b>Extras</b>: <a href="https://f95zone.to/threads/walkthrough.99/">Walkthrough Mod</a><br>' +
+      '<b>Side Story - Extra Credit</b><br><b>Win/Linux</b>: ' + mirrors('credit') + '<br>' +
+      '<b>Mac</b>: ' + mirrors('credit-mac') + '<br>' +
+      '<b>Side Story - Late-Night Surprise</b><br><b>Win/Linux</b>: ' + mirrors('surprise') +
+      '</div></div></div>',
+    ))
+    const { selectDownloadableLinks } = require_('../electron/downloads/groupClassifier.js')
+    const selection = selectDownloadableLinks(out.downloads, { platform: 'win32' })
+    const builds = new Set(selection.singles.map(({ link }) => [link.group, link.section].join('|')))
+    expect([...builds]).toEqual([
+      'Chapter 2|',
+      'Chapter 1 v0.4.5|',
+      'Chapter 1 v0.4.5|Compressed',
+      'Side Story - Extra Credit|',
+      'Side Story - Late-Night Surprise|',
+    ])
+    expect(selection.multiPart).toHaveLength(0)
+    expect(selection.hiddenPlatform.links).toBe(2)
+    expect(out.extras.map(({ label }) => label)).toEqual(['Walkthrough Mod'])
+  })
+  it('keeps a story chapter and quality heading together after Extras', () => {
+    const out = parseThreadDownloads(wrap(
+      '<b>DOWNLOAD</b><br><b>Chapter 2<br>Win/Linux</b>: ' + mirrors('ch2') + '<br>' +
+      '<b>Extras</b>: <a href="https://mega.nz/mod">Walkthrough Mod</a><br>' +
+      '<b>Chapter 1<br>1080p<br>Win/Linux</b>: ' + mirrors('ch1-1080p'),
+    ))
+    expect([...new Set(out.downloads.map(({ group }) => group))]).toEqual(['Chapter 2', 'Chapter 1 1080p'])
+    expect(out.extras.map(({ label }) => label)).toEqual(['Walkthrough Mod'])
+  })
+
   it('returns to downloads when a new part begins after an Extras section', () => {
     const out = parseThreadDownloads(wrap(`
       <b>DOWNLOAD</b><br>
@@ -90,13 +129,12 @@ describe('the extras divider does not latch across builds', () => {
   })
 
   it('leaves an ordinary build heading inside an Extras section alone', () => {
-    // A mod's name is not the end of the section. Only a promoted part line
-    // resets the divider, so this stays in extras where the poster put it.
+    // A mod's name and platform row do not open a separate game build.
     const out = parseThreadDownloads(wrap(`
       <b>DOWNLOAD</b><br>
       <b>Win/Linux</b>: <a href="https://mega.nz/game">MEGA</a><br>
       <b>Extras</b><br>
-      <b>Multi Mod</b>: <a href="https://mega.nz/mod">MEGA</a><br>
+      <b>Multi Mod</b><br><b>Win/Linux</b>: <a href="https://mega.nz/mod">MEGA</a><br>
       <b>Gallery Unlocker</b>: <a href="https://mega.nz/gallery">MEGA</a><br>
     `))
     expect(out.downloads).toHaveLength(1)

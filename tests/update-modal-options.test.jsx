@@ -24,16 +24,16 @@ const link = (host, group, platform = '', section = '') => ({
   platforms: [],
 })
 
-const mount = (links) => {
+const mount = (links, { game = {}, version = '', multipleBuilds = false } = {}) => {
   window.electronAPI = {
-    updateLinksGet: vi.fn().mockResolvedValue({ ok: true, threadId: '95982', links }),
+    updateLinksGet: vi.fn().mockResolvedValue({ ok: true, threadId: '95982', version, links, multipleBuilds }),
     openExternalUrl: vi.fn(),
     downloadsResolveMasked: vi.fn(),
     downloadsEnqueue: vi.fn(),
   }
   return render(
     <UpdateModal
-      game={{ title: 'FreshWomen', f95_id: '95982', latestVersion: 'Season 2 Final' }}
+      game={{ title: 'FreshWomen', f95_id: '95982', latestVersion: 'Season 2 Final', ...game }}
       open
       onClose={() => {}}
       onQueued={() => {}}
@@ -142,6 +142,75 @@ describe('UpdateModal build options', () => {
     // The queue row says which archive it is fetching, not just the part name.
     expect(window.electronAPI.downloadsEnqueue.mock.calls[0][0].buildLabel)
       .toBe('Part 6 \u00b7 COMPRESSED (V95)')
+  })
+
+  it.each([
+    ['mega.nz', 'Chapter 2', 'Ch.2 Up.7'],
+    ['pixeldrain.com', 'Chapter 1 v0.4.5', 'Chapter 1 v0.4.5'],
+    ['buzzheavier.com', 'Chapter 1 v0.4.5 · Compressed', 'Chapter 1 v0.4.5 · Compressed'],
+    ['mixdrop.ag', 'Side Story - Extra Credit', 'Side Story - Extra Credit'],
+  ])('queues %s with the selected build version and adds alongside existing installs', async (host, buildLabel, version) => {
+    mount([
+      link('mega.nz', 'Chapter 2', 'Win/Linux'),
+      link('pixeldrain.com', 'Chapter 1 v0.4.5', 'Win/Linux'),
+      link('buzzheavier.com', 'Chapter 1 v0.4.5', 'Win/Linux', 'Compressed'),
+      link('mixdrop.ag', 'Side Story - Extra Credit', 'Win/Linux'),
+    ], {
+      version: 'Ch.2 Up.7',
+      game: { title: 'Forbidden Thoughts', record_id: 41, latestVersion: 'Ch.2 Up.6' },
+    })
+    const url = 'https://' + host + '/file/fictional'
+    window.electronAPI.downloadsResolveMasked.mockResolvedValue({ ok: true, url, host })
+    window.electronAPI.downloadsEnqueue.mockResolvedValue({ success: true, item: {} })
+    fireEvent.click(await screen.findByText(host))
+    await waitFor(() => expect(window.electronAPI.downloadsEnqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ recordId: 41, url, version, buildLabel, onComplete: 'add' }),
+    ))
+  })
+
+  it('adds the selected chapter when the other build is hidden by the platform filter', async () => {
+    mount([link('mega.nz', 'Chapter 1 v0.4.5', 'Win/Linux')], {
+      version: 'Ch.2 Up.7',
+      game: { record_id: 41, latestVersion: 'Ch.2 Up.7' },
+      multipleBuilds: true,
+    })
+    const url = 'https://mega.nz/file/fictional'
+    window.electronAPI.downloadsResolveMasked.mockResolvedValue({ ok: true, url, host: 'mega.nz' })
+    window.electronAPI.downloadsEnqueue.mockResolvedValue({ success: true, item: {} })
+    expect(await screen.findByText('Chapter 1 v0.4.5')).toBeTruthy()
+    fireEvent.click(screen.getByText('mega.nz'))
+    await waitFor(() => expect(window.electronAPI.downloadsEnqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ recordId: 41, url, version: 'Chapter 1 v0.4.5', onComplete: 'add' }),
+    ))
+  })
+
+  it.each([
+    ['Chapter 2', 'Chapter 2 Up.7', 'Win/Linux', 'Ch.2 Up.7', 'Chapter 2'],
+    ['4K', '720p', 'Win/Linux', 'v2.4', 'v2.4 · 4K'],
+    ['Win/Linux Heavy', 'Win/Linux Lite', 'Win/Linux', 'v2.4', 'v2.4 · Heavy'],
+    ['Win/Linux Ch.1 v0.35', 'Chapter 2', 'Win/Linux', 'Ch.2 Up.7', 'Ch.1 v0.35'],
+  ])('keeps %s distinct without losing a variant’s release version', async (group, other, platform, version, expected) => {
+    mount([link('mega.nz', group, platform), link('pixeldrain.com', other, platform)], { version })
+    const url = 'https://mega.nz/file/fictional'
+    window.electronAPI.downloadsResolveMasked.mockResolvedValue({ ok: true, url, host: 'mega.nz' })
+    window.electronAPI.downloadsEnqueue.mockResolvedValue({ success: true, item: {} })
+    fireEvent.click(await screen.findByText('mega.nz'))
+    await waitFor(() => expect(window.electronAPI.downloadsEnqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ version: expected, buildLabel: group, onComplete: 'add' }),
+    ))
+  })
+
+  it('keeps the ordinary one-build update on Replace', async () => {
+    mount([link('mega.nz', 'Chapter 2', 'Win/Linux')], {
+      game: { record_id: 41, latestVersion: 'Ch.2 Up.7' },
+    })
+    const url = 'https://mega.nz/file/fictional'
+    window.electronAPI.downloadsResolveMasked.mockResolvedValue({ ok: true, url, host: 'mega.nz' })
+    window.electronAPI.downloadsEnqueue.mockResolvedValue({ success: true, item: {} })
+    fireEvent.click(await screen.findByText('mega.nz'))
+    await waitFor(() => expect(window.electronAPI.downloadsEnqueue).toHaveBeenCalledWith(
+      expect.objectContaining({ recordId: 41, url, version: 'Ch.2 Up.7', onComplete: 'replace' }),
+    ))
   })
 
   it('hides the build heading when there is only one, and still lists its mirrors', async () => {

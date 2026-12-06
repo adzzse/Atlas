@@ -149,9 +149,8 @@ function classifyGroup(group, link = null, options = {}) {
   // The anchor's own words are the only place some payloads name themselves:
   // the Part 5 hotfix sits under a bare "Others" marker and says "HOTFIX (for
   // v0.81)" in the link text. A heading-only check offered it as a game build.
-  // A spoiler title promoted by the LC pre-pass is the build's name, so its
-  // prose is not a kind statement: "Before the Tech Update" is a build, not an
-  // update payload. The section and the anchor label still speak.
+  // Story and spoiler titles can contain payload words as prose. "Extra Credit"
+  // names a side story. The section and the anchor label still apply.
   const markerText = (link?.headingIsBuild
     ? [section, String(link?.label || "").trim()]
     : [raw, section, String(link?.label || "").trim()]
@@ -452,7 +451,14 @@ function selectDownloadableLinks(links, options = {}) {
     (entry) => /^no plugin for /.test(entry.verdict.reason),
   );
 
+  // A distinct build may be hidden by platform or lack a usable mirror.
+  // Count its identity so the installer will not default to replacing it.
+  const builds = new Set([...accepted, ...platformRejected, ...unsupportedHost].map(({ link }) =>
+    JSON.stringify([String(link?.group || "").trim(), String(link?.section || "").trim()]),
+  ));
+
   return {
+    multipleBuilds: builds.size > 1,
     singles,
     // Complete sets, each meant to be offered as ONE option that fetches every
     // part. Callers that only understand one url per option must ignore this and

@@ -53,6 +53,50 @@ test('Install sends the selected collection with the confirmed version', async (
   await waitFor(() => expect(downloadsInstall).toHaveBeenCalledWith(expect.objectContaining({ id: 1, version: 'v1', collectionId: 3 })))
 })
 
+test('installing a separate chapter keeps the existing chapter in the library', async () => {
+  const downloadsInstall = vi.fn(async () => ({ success: true }))
+  window.electronAPI = { downloadsInstall }
+  render(<InstallModal open
+    item={{ id: 1, title: 'Forbidden Thoughts', version: 'Chapter 1 v0.4.5', onComplete: 'add' }}
+    suggestion={{
+      version: 'Chapter 1 v0.4.5',
+      source: 'build',
+      selectedVersionId: 7,
+      versions: [{ versionId: 7, version: 'Ch.2 Up.7', installed: true }],
+    }}
+  />)
+  fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+  await waitFor(() => expect(downloadsInstall).toHaveBeenCalledWith(expect.objectContaining({
+    version: 'Chapter 1 v0.4.5', onComplete: 'add', replaceVersionId: null,
+  })))
+})
+
+test('replacing from a side-by-side install asks which installed chapter to replace', async () => {
+  window.electronAPI = { downloadsInstall: vi.fn(async () => ({ success: true })) }
+  render(<InstallModal open
+    item={{ id: 1, title: 'Forbidden Thoughts', version: 'Side Story - Extra Credit', onComplete: 'add' }}
+    suggestion={{
+      version: 'Side Story - Extra Credit',
+      source: 'build',
+      selectedVersionId: 7,
+      versions: [
+        { versionId: 7, version: 'Ch.2 Up.7', installed: true },
+        { versionId: 8, version: 'Chapter 1 v0.4.5', installed: true },
+      ],
+    }}
+  />)
+  fireEvent.click(screen.getByRole('radio', { name: /Replace an installed version/ }))
+  const target = screen.getByLabelText('Version to replace')
+  expect(target.value).toBe('')
+  fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+  expect(window.electronAPI.downloadsInstall).not.toHaveBeenCalled()
+  fireEvent.change(target, { target: { value: '8' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+  await waitFor(() => expect(window.electronAPI.downloadsInstall).toHaveBeenCalledWith(
+    expect.objectContaining({ onComplete: 'replace', replaceVersionId: 8 }),
+  ))
+})
+
 test('a collection policy change refreshes the destination in an already open form', async () => {
   let grouped = false
   let notifyChanged

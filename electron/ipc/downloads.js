@@ -253,7 +253,10 @@ function registerDownloadsHandlers(ctx = {}) {
       if (!item) return { ok: false, error: "Download not found" };
       const { suggestVersion } = require("../downloads/versionFromFile");
       const { isInstalledVersion } = require("../downloads/replaceTarget");
-      let catalogVersion = item.version || "";
+      let referenceVersion = item.version || "";
+      // An Add download already carries the version the user selected. The
+      // library latest can belong to a different chapter, so keep it as queued.
+      const selectedBuild = item.onComplete === "add" && item.buildLabel != null && Boolean(referenceVersion);
       // The versions this download could replace, so the install modal can ask
       // instead of leaving the main process to infer it. Inference chose a
       // directory to delete with nothing on screen saying which.
@@ -285,7 +288,9 @@ function registerDownloadsHandlers(ctx = {}) {
       if (item.recordId) {
         try {
           const record = await require("../db/versions").getGame(item.recordId);
-          catalogVersion = record?.latestVersion || record?.latest_version || catalogVersion;
+          if (!selectedBuild) {
+            referenceVersion = record?.latestVersion || record?.latest_version || referenceVersion;
+          }
           selectedVersionId = record?.selected_version_id ?? null;
           versions = (Array.isArray(record?.versions) ? record.versions : [])
             .filter((entry) => entry && String(entry.version || "").trim())
@@ -302,7 +307,7 @@ function registerDownloadsHandlers(ctx = {}) {
       }
       return {
         ok: true,
-        ...suggestVersion(item.fileName || "", catalogVersion),
+        ...suggestVersion(item.fileName || "", referenceVersion, { selectedBuild }),
         versions,
         selectedVersionId,
         willCreateRecord,

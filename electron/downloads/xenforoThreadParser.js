@@ -597,6 +597,7 @@ function versionFromTitle(title) {
 
 const CHANGELOG_TITLE = /^(?:changes?[\s-]*logs?|version history)(?:[ \t]+((?:v(?:ersion)?\s*)?\d+(?:\.\d+)*[a-z]?))?\s*:?\s*$/i;
 const POST_SECTION = /^(?:overview|developer notes?|install(?:ation)?(?: instructions)?|downloads?(?: links?)?|screens(?:hots)?|previews?|extras?|patches|translations?)\s*:?\s*$/i;
+const STORY_BUILD = /^(?:(?:chapter|season|episode)\s+\d+\b|side story\s*[-:])/i;
 const SPOILER_TITLE = /<span\b[^>]*\bbbCodeSpoiler-button-title\b[^>]*>([\s\S]*?)<\/span>/i;
 
 // Keep version line breaks and labels from nested spoilers when flattening
@@ -749,17 +750,17 @@ function parseThreadDownloads(html, site = "f95") {
   // So a part line is held here rather than folded in immediately. If a platform
   // line arrives before any link does, the line was naming a build and is
   // promoted to one; if a link arrives first, it was a fragment marker and folds
-  // in as one. Holding it is what lets the same text mean both things.
-  let pendingPart = null;
-  // True while the current build heading is a spoiler title the LC pre-pass
-  // promoted. That title names the build, not a payload, so the kind checks
-  // must not read its prose ("Before the Tech Update" contains "update").
+  // in as one. After Extras, hold a named story build for the same platform
+  // cue. A title with a link first can still be the name of an extra.
+  let pendingHeading = null;
+  // Story names and promoted spoiler titles can contain ordinary words that
+  // look like payload markers ("Extra Credit", "Before the Tech Update").
   let titleBuild = false;
-  // Fold a held part line back in as the fragment marker it turned out to be.
-  const flushPendingPart = () => {
-    if (pendingPart === null) return;
-    heading = applyHeadingLines(heading, [pendingPart]);
-    pendingPart = null;
+  // A mirror before a platform row leaves the held heading in its original section.
+  const flushPendingHeading = () => {
+    if (pendingHeading === null) return;
+    heading = applyHeadingLines(heading, pendingHeading);
+    pendingHeading = null;
   };
 
   for (const node of coalesceBolds(walkElements(body), body, Boolean(cfg.tailQualifier))) {
@@ -775,16 +776,19 @@ function parseThreadDownloads(html, site = "f95") {
       for (const line of splitHeadingLines(node.html)) {
         const norm = line.toLowerCase();
         if (norm === "extras" || norm === "extra") {
+          pendingHeading = null;
           divider = "extras"; patchActive = false; heading = emptyHeading();
           titleBuild = false;
           continue;
         }
         if (norm === "translations" || norm === "translation") {
+          pendingHeading = null;
           divider = "translations"; patchActive = false; heading = emptyHeading();
           titleBuild = false;
           continue;
         }
         if (norm === "download" || norm === "downloads") {
+          pendingHeading = null;
           divider = null; patchActive = false; heading = emptyHeading();
           titleBuild = false;
           // The divider itself opens the download area. `started` used to wait
@@ -802,42 +806,58 @@ function parseThreadDownloads(html, site = "f95") {
         if (!text) continue;
         const kindOfLine = classifyHeadingLine(text);
 
-        // Held, not folded. See pendingPart above: the next line decides whether
-        // this was a build name or a fragment marker.
-        if (kindOfLine === "part") {
-          flushPendingPart();
-          pendingPart = text;
+        // A titled side story such as "Extra Credit" can contain an Extras
+        // keyword. The platform row confirms where its download links begin.
+        const storyKind = cfg === SITES.f95 && STORY_BUILD.test(text)
+          ? classifyGroup(text).kind
+          : null;
+        const storyTitle = storyKind === "game" ||
+          (storyKind === "extras" && /^side story\b/i.test(text));
+        if (kindOfLine === "part" || (divider === "extras" && storyTitle)) {
+          flushPendingHeading();
+          pendingHeading = [text];
           continue;
         }
 
-        if (pendingPart !== null && kindOfLine === "platform") {
+        // A quality line between the story name and platform belongs to the build.
+        if (pendingHeading !== null && kindOfLine === "quality") {
+          pendingHeading.push(text);
+          continue;
+        }
+        if (pendingHeading !== null && kindOfLine === "platform") {
           // A platform with no link in between: the held line was naming a
           // build, so it becomes one and the platform hangs off it.
-          heading = applyBuildLine(heading, pendingPart);
-          pendingPart = null;
-          titleBuild = false;
-          heading = applyHeadingLines(heading, [text]);
+          const [build, ...qualities] = pendingHeading;
+          heading = applyBuildLine(heading, build);
+          titleBuild = cfg === SITES.f95 && STORY_BUILD.test(build);
+          pendingHeading = null;
+          heading = applyHeadingLines(heading, [...qualities, text]);
           // A new build ends whatever section preceded it. Without this an
           // "Extras" bold inside one build's block stays latched over every
           // build below it -- on Thief of Hearts that put all of Part 1 into
           // extras, which getUpdateLinks never passes to the modal, so those
-          // mirrors vanished from the list entirely. Only a promoted part line
-          // resets the divider: an ordinary build heading inside an Extras
-          // section is a mod's name, not the end of the section.
+          // mirrors vanished from the list entirely. Recognize a story title
+          // followed by platform rows while keeping ordinary mod names in Extras.
           divider = null;
           patchActive = false;
           continue;
         }
 
-        flushPendingPart();
+        flushPendingHeading();
+        // A bare Compressed row beneath a chapter describes that chapter's repack.
+        // Keep its identity and clear the platform before its variant's first row.
+        if (cfg === SITES.f95 && divider === null && heading.platform &&
+            STORY_BUILD.test(heading.base) && /^compressed$/i.test(text)) {
+          heading = { ...heading, section: text, platform: "", part: null };
+          continue;
+        }
         heading = applyHeadingLines(heading, [text]);
-        if (kindOfLine === "build") titleBuild = titleIsBuild;
+        if (kindOfLine === "build") titleBuild = titleIsBuild || storyTitle;
         // Patch tracking hangs off the BUILD line, not off any line: a bare
         // "Win/Linux" says nothing about whether the section is a patch, and
         // re-deciding on it is how the old substring test flip-flopped.
-        if (titleIsBuild) {
-          // A spoiler title opens a build, so its rows are not a patch section
-          // whatever word the title uses.
+        if (titleIsBuild || storyTitle) {
+          // The title names the build. Its rows can state their own payload kind.
           patchActive = false;
         } else if (started && kindOfLine === "build") {
           patchActive = PATCH_KINDS.has(classifyGroup(text).kind);
@@ -849,9 +869,8 @@ function parseThreadDownloads(html, site = "f95") {
     if (tag !== "a") continue;
     const href = node.attrs.href;
     if (!href) continue;
-    // A link before any platform line settles it: the held line was a fragment
-    // marker after all, so fold it in as one before this link is bucketed.
-    flushPendingPart();
+    // A link before any platform line keeps the held heading in its own section.
+    flushPendingHeading();
 
     const classes = node.attrs.class || "";
     // An anchor wrapping an image is a screenshot thumbnail, not a download.
@@ -920,8 +939,7 @@ function parseThreadDownloads(html, site = "f95") {
         if (alt !== "other") kind = alt;
       }
     } else {
-      // A spoiler title is the build's name, so only the anchor label can say
-      // the payload is a patch. The heading text is not a kind statement.
+      // A build title may contain payload words in its prose. Classify the link itself.
       kind = titleBuild
         ? classifyType("download", "", label, "")
         : classifyType("download", headingLabel(heading), label, "");
@@ -936,9 +954,7 @@ function parseThreadDownloads(html, site = "f95") {
       // empty when the rows sit directly under the part. Kept apart from `group`
       // so the part name survives as the build and the section labels the row.
       section: heading.section,
-      // True when the build heading is a spoiler title the LC pre-pass
-      // promoted. The kind checks ignore that title's prose and read only the
-      // section and the anchor label.
+      // Kind checks use the section and link label when the heading is a title.
       headingIsBuild: titleBuild,
       // Platform as its own axis, raw as written ("Win/Linux/Mac"). A filter,
       // not part of the option's name.

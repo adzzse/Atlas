@@ -109,6 +109,17 @@ describe('groupClassifier: sections and labels', () => {
 })
 
 describe('groupClassifier: hidden platform notice', () => {
+  it('counts hidden builds separately from other platform mirrors of the same build', () => {
+    const win = { host: 'mega.nz', group: 'Chapter 1', platform: 'Win', type: 'game', part: null }
+    const mac = { ...win, platform: 'Mac' }
+    const options = { platform: 'win32' }
+    const sameBuild = selectDownloadableLinks([win, mac], options)
+    const otherBuild = selectDownloadableLinks([win, { ...mac, group: 'Chapter 2' }], options)
+    expect(sameBuild.singles).toHaveLength(1)
+    expect(sameBuild.multipleBuilds).toBe(false)
+    expect(otherBuild.singles).toHaveLength(1)
+    expect(otherBuild.multipleBuilds).toBe(true)
+  })
   it('leaves unsupported hosts out of the platform rejection count', () => {
     // Thread 94: the Win/Linux row has hosts Atlas has no plugin for. Those
     // rejections keep the accepted verdict, so counting them as "this machine

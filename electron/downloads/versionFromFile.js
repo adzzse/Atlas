@@ -1,5 +1,7 @@
 "use strict";
 
+const { parseVersion } = require("../utils/versionCompare");
+
 // ── Version from a downloaded filename ───────────────────────────────────────
 //
 // Guesses the version of a downloaded archive so the install prompt can show
@@ -107,17 +109,15 @@ function titleFromFileName(fileName) {
 }
 
 /**
- * Reconcile the filename guess against what the catalog expects.
- *
- * Neither wins automatically. The catalog is usually right, but it can be
- * ahead of a link minted before the thread updated, so a disagreement is
- * reported for the user to settle rather than resolved silently.
+ * Reconcile a filename guess with the catalog or the explicitly chosen build.
+ * Keep the full build label so chapters and variants remain distinct in the library.
  */
-function suggestVersion(fileName, catalogVersion = "") {
+function suggestVersion(fileName, referenceVersion = "", { selectedBuild = false } = {}) {
   const guess = versionFromFileName(fileName);
-  const catalog = String(catalogVersion || "").trim();
+  const reference = String(referenceVersion || "").trim();
+  const source = selectedBuild ? "build" : "catalog";
 
-  if (!catalog) {
+  if (!reference) {
     // Nothing known for this game, so the filename is all there is.
     return {
       version: guess.version,
@@ -129,33 +129,43 @@ function suggestVersion(fileName, catalogVersion = "") {
     };
   }
   if (!guess.version) {
-    // Nothing parseable in the filename: the catalog's word, unverified.
+    // Without a filename version, the reference is the only evidence.
     return {
-      version: catalog,
+      version: reference,
       confidence: "medium",
       mismatch: false,
-      catalogVersion: catalog,
+      catalogVersion: reference,
       fileVersion: "",
-      source: "catalog",
+      source,
     };
   }
 
   // Compare loosely - "v0.09" and "0.09" are the same version written twice.
   const loose = (value) => value.toLowerCase().replace(/^v/, "").replace(/[\s._-]+/g, "");
-  const agree = loose(guess.version) === loose(catalog);
+  // A build label can include both a name and a dotted version. Compare those
+  // version tokens only when both are strong enough to identify a release.
+  const buildVersion = selectedBuild ? versionFromFileName(reference) : null;
+  let agree = loose(guess.version) === loose(reference) ||
+    (guess.confidence === "high" && buildVersion?.confidence === "high" &&
+      loose(guess.version) === loose(buildVersion.version));
+  if (agree && selectedBuild) {
+    // Chapters can share a version number, so explicit story numbers must agree too.
+    const chosen = parseVersion(tokenize(reference));
+    const file = parseVersion(tokenize(stripExtension(fileName)));
+    agree = ["season", "chapter", "episode"].every((key) =>
+      !chosen[key] || !file[key] || chosen[key].join(".") === file[key].join("."),
+    );
+  }
 
   return {
-    // The catalog version either way. On agreement it is simply the tidier
-    // spelling of the same thing; on disagreement it is the default the user can
-    // override from the mismatch panel, which shows both values.
-    version: catalog,
+    version: reference,
     // A disagreement is still low confidence — the prompt asks for a look, it
     // just no longer pre-fills the uploader's guess.
     confidence: agree ? "high" : "low",
     mismatch: !agree,
-    catalogVersion: catalog,
+    catalogVersion: reference,
     fileVersion: guess.version,
-    source: "catalog",
+    source,
   };
 }
 

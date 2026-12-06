@@ -237,6 +237,7 @@ async function getLcLinks(lcId, { force = false } = {}) {
     ].sort((a, b) => a.order - b.order),
     hiddenMultiPart: selection.hiddenMultiPart,
     hiddenPlatform: selection.hiddenPlatform,
+    multipleBuilds: selection.multipleBuilds,
     rejectedCount: selection.rejected.length,
     fetchedAt: Date.now(),
   };

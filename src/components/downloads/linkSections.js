@@ -175,4 +175,34 @@ export function hasMultipleOptions(links = []) {
   return buildDownloadOptions(links).length > 1
 }
 
+// Thread titles abbreviate chapters and episodes while their download headings
+// spell them out. Match the whole heading before borrowing the thread's version.
+function normalizeBuildVersion(value) {
+  return String(value || '').toLowerCase()
+    .replace(/\bch\.?\s*(?=\d)/g, 'chapter ')
+    .replace(/\bep\.?\s*(?=\d)/g, 'episode ')
+    .replace(/[\s_-]+/g, ' ')
+    .trim()
+}
+
+// An older or separately named build needs its own version rather than the
+// current thread release. A section such as Compressed identifies a variant.
+export function versionForBuild({ group = '', platform = '', section = '' }, threadVersion, buildNames) {
+  const title = qualifierName(String(group || '').trim(), platform ? [platform] : [])
+  const heading = normalizeBuildVersion(title)
+  const latest = normalizeBuildVersion(threadVersion)
+  // A generic resolution or variant needs a release number for update checks.
+  // A qualifier that names a release already carries its own identity.
+  if (threadVersion && /^(?:\d+[kp]|(?:un)?compressed|heavy|lite)$/i.test(title)) {
+    return [threadVersion, title, section].filter(Boolean).join(' · ')
+  }
+  // If an explicit release heading exists, a shorter heading is its own build.
+  const hasSpecificMatch = buildNames.some((name) => {
+    const other = normalizeBuildVersion(name)
+    return other.startsWith(heading + ' ') && (latest === other || latest.startsWith(other + ' '))
+  })
+  const matches = !heading || latest === heading || (!hasSpecificMatch && latest.startsWith(heading + ' '))
+  return [matches ? threadVersion : title, section].filter(Boolean).join(' · ')
+}
+
 export default buildDownloadOptions

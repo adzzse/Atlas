@@ -9,6 +9,7 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 ## Fork — unreleased
 
 ### Fixed
+- F95zone download options keep chapters, compressed editions, and side stories visible around Extras. Threads with several builds default to adding the chosen release alongside existing installs.
 - The Notifications and About buttons use a subtle theme-aware hover fill and a clear keyboard focus outline.
 - Checking for Atlas updates and getting an up-to-date result no longer adds to the unread badges.
 - The Windows taskbar badge follows the Atlas notification center, including after restoring from the tray. Embedded forum pages can no longer overwrite it.
