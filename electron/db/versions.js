@@ -756,11 +756,16 @@ const applyLocalSortAggregates = (game, allVersions = [], installedVersions = []
   };
 };
 
-const getVersionForRecord = (recordId, version) => {
+const getVersionForRecord = (recordId, version, versionId) => {
   return new Promise((resolve, reject) => {
     const params = [recordId];
     let versionClause = "";
-    if (version) {
+    if (versionId != null) {
+      // Legacy rows may share a blank or duplicate title. Keep the exact ID
+      // scoped to this record and apply the same installed-path validation.
+      versionClause = " AND v.rowid = ?";
+      params.push(versionId);
+    } else if (version) {
       versionClause = " AND v.version = ?";
       params.push(version);
     }

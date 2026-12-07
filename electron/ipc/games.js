@@ -759,7 +759,7 @@ function registerGamesHandlers(ctx) {
 
   ipcMain.handle('launch-game', async (event, data) => {
     try {
-      const selectedVersion = await getTrustedVersion(data?.recordId, data?.version)
+      const selectedVersion = await getTrustedVersion(data?.recordId, data?.version, data?.versionId)
       const execPath = selectedVersion.exec_path || ''
       const gamePath = selectedVersion.game_path || ''
       const extension = execPath.includes('.')

@@ -1,3 +1,4 @@
+import { useEffect, useId, useRef } from 'react'
 import GogIcon from '../../ui/GogIcon.jsx'
 import { useEscapeKey } from '../../../hooks/useEscapeKey.js'
 
@@ -29,16 +30,22 @@ const SourceIcon = ({ icon }) => {
   return <i className={icon} style={{ fontSize: 14 }} aria-hidden="true"></i>
 }
 
-export default function InstallSourceModal({
-  open,
-  title = '',
-  sources = [],
-  onSelect,
-  onClose,
-}) {
-  useEscapeKey(() => onClose?.(), open && sources.length > 0)
+// Use the same choice dialog for install sources and installed builds so they
+// share keyboard dismissal and focus behavior.
+export function ActionChoiceModal({ open, title, description, choices = [], onSelect, onClose }) {
+  const titleId = useId()
+  const panelRef = useRef(null)
+  const visible = open && choices.length > 0
+  useEscapeKey(() => onClose?.(), visible)
 
-  if (!open || sources.length === 0) return null
+  useEffect(() => {
+    if (!visible) return undefined
+    const trigger = document.activeElement
+    panelRef.current?.focus()
+    return () => { if (trigger?.isConnected) trigger.focus() }
+  }, [visible])
+
+  if (!visible) return null
 
   return (
     <div
@@ -48,30 +55,48 @@ export default function InstallSourceModal({
       {/* max-w-md + w-full, and the rows are full-width buttons that stay
           tappable at a narrow width -- the detail page is reachable in a small
           window and the app ships a mobile-ish narrow layout. */}
-      <div className="w-full max-w-md rounded-lg border border-border bg-primary shadow-2xl overflow-hidden">
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        onKeyDown={(event) => {
+          if (event.key !== 'Tab') return
+          // A modal should not let keyboard focus operate the page behind it.
+          const buttons = event.currentTarget.querySelectorAll('button')
+          const first = buttons[0]
+          const last = buttons[buttons.length - 1]
+          const wrapsBackward = event.shiftKey && (event.target === first || event.target === event.currentTarget)
+          const wrapsForward = !event.shiftKey && event.target === last
+          if (!wrapsBackward && !wrapsForward) return
+          event.preventDefault()
+          if (wrapsBackward) last.focus()
+          else first.focus()
+        }}
+        className="flex max-h-full w-full max-w-md flex-col rounded-lg border border-border bg-primary shadow-2xl overflow-hidden focus:outline-none"
+      >
         <div className="px-4 py-3 border-b border-border">
-          <h2 className="text-base text-text truncate">Install {title}</h2>
-          <p className="text-[11px] text-muted mt-0.5">
-            This game is available from more than one source.
-          </p>
+          <h2 id={titleId} className="text-base text-text truncate">{title}</h2>
+          {description && <p className="text-[11px] text-muted mt-0.5">{description}</p>}
         </div>
 
-        <div className="p-3 space-y-2">
-          {sources.map((source) => (
+        <div className="p-3 space-y-2 overflow-y-auto">
+          {choices.map((choice) => (
             <button
-              key={source.id}
+              key={choice.id}
               type="button"
-              onClick={() => onSelect?.(source.id)}
+              onClick={() => onSelect?.(choice.id)}
               className="w-full flex items-start gap-3 text-left rounded border border-border p-3 transition-colors hover:bg-selected hover:border-accent"
             >
               <span className="mt-0.5 w-4 flex justify-center text-text shrink-0">
-                <SourceIcon icon={source.icon} />
+                <SourceIcon icon={choice.icon} />
               </span>
               <span className="min-w-0 flex-1">
-                <span className="block text-sm text-text">{source.label}</span>
-                <span className="block text-xs text-muted mt-0.5">
-                  {source.description}
-                </span>
+                <span className="block text-sm text-text">{choice.label}</span>
+                {choice.description && (
+                  <span className="block text-xs text-muted mt-0.5">{choice.description}</span>
+                )}
               </span>
               <i
                 className="fas fa-chevron-right text-muted text-xs mt-1 shrink-0"
@@ -92,5 +117,17 @@ export default function InstallSourceModal({
         </div>
       </div>
     </div>
+  )
+}
+
+// The existing install route supplies source choices to the shared dialog.
+export default function InstallSourceModal({ title = '', sources = [], ...props }) {
+  return (
+    <ActionChoiceModal
+      {...props}
+      title={'Install ' + title}
+      description="This game is available from more than one source."
+      choices={sources}
+    />
   )
 }

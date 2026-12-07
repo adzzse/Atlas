@@ -6,6 +6,7 @@ export default function ActionBar({
   game, actionVersion, latestVersion, canLaunch,
   canInstallFromDetail = false,
   onSteamInstall = null,
+  onInstallSelectedSteamVersion = null,
   // Opens the source picker. Only ever called when there is more than one
   // source; with exactly one, the button goes straight there instead.
   onOpenInstallSources = null,
@@ -20,7 +21,7 @@ export default function ActionBar({
   canBlacklist = false, blacklistBusy = false, onBlacklist = null,
   canManageFavorite = false, isFavorite = false, favoriteBusy = false,
   launchState, isRefreshingMedia, canManageLocalTitle = true,
-  onLaunch, onOpenProperties, onToggleWishlist, onRefreshMedia,
+  onLaunch, playOpensPicker = false, onOpenProperties, onToggleWishlist, onRefreshMedia,
   onOpenWebsite, onOpenSteam, onOpenGog, onUninstallSteam, onToggleFavorite, onToggleLocalImport,
   onRemoveTitle, onDeleteTitle, onBack, onToggleEditLayout, editingLayout = false,
   onToggleInfo, showInfo = false, showBack = false,
@@ -91,11 +92,18 @@ export default function ActionBar({
   // description says so.
   const hasThread = Boolean(game?.f95_id || game?.f95Id || game?.lc_id || game?.lcId || game?.lewdCornerId)
   const canDownloadVersion = typeof onOpenUpdate === 'function' && hasThread
-  // Two entries. The panel picks its own mode -- 'Install / Import Files' for
+  // The panel picks its own mode -- 'Install / Import Files' for
   // a catalog row, 'Update / Import Files' for a library title -- from
   // canManageWishlist, so a single handler serves both and only the wording here
   // differs.
   const installMenuItems = [
+    // Play stays available for the other builds without hiding this Steam install.
+    {
+      id: 'install-selected-steam-version',
+      label: 'Install Selected Steam Version',
+      icon: 'fab fa-steam',
+      onSelect: onInstallSelectedSteamVersion,
+    },
     {
       id: 'download-version',
       label: 'Download Version',
@@ -186,6 +194,7 @@ export default function ActionBar({
           const primaryButton = (
             <button
               onClick={showInstallCta ? onInstallCta : onLaunch}
+              aria-haspopup={!showInstallCta && launchState === LAUNCH_STATE.IDLE && playOpensPicker ? 'dialog' : undefined}
               disabled={!showInstallCta && !canLaunch && launchState === LAUNCH_STATE.IDLE}
               style={{
                 ...ACTION_BTN, minWidth: 130, background: playBg, color: playColor,

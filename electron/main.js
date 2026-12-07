@@ -959,9 +959,9 @@ async function isAllowedDeletionPath(recordId, folderPath) {
   return Boolean(libraryRoot && fs.existsSync(libraryRoot) && isStrictlyInsidePath(libraryRoot, resolvedPath))
 }
 
-async function getTrustedVersion(recordId, version) {
+async function getTrustedVersion(recordId, version, versionId) {
   if (!recordId) throw new Error('Missing record id')
-  const selectedVersion = await getVersionForRecord(recordId, version)
+  const selectedVersion = await getVersionForRecord(recordId, version, versionId)
   if (!selectedVersion) throw new Error('Version not found')
   if (!selectedVersion.isInstalled) throw new Error('Version is not installed or its paths are missing')
   return selectedVersion

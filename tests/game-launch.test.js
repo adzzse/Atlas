@@ -49,14 +49,14 @@ function loadLauncher({ platform = 'win32', spawnError, shellError = '', emulato
       return {}
     },
   }, { filename: 'electron/ipc/games.js' })
-  module.exports.registerGamesHandlers({
-    getTrustedVersion: async () => ({ exec_path: execPath, version: 'v1' }),
-  })
+  const getTrustedVersion = vi.fn(async () => ({ exec_path: execPath, version: 'v1' }))
+  module.exports.registerGamesHandlers({ getTrustedVersion })
   return {
     launch: (extension = 'exe') => module.exports.launchGame({
       execPath, gamePath: path.dirname(execPath), extension, recordId: 37, version: 'v1',
     }),
-    launchIpc: () => handlers.get('launch-game')({}, { recordId: 37, version: 'v1' }),
+    launchIpc: (data = {}) => handlers.get('launch-game')({}, { recordId: 37, version: 'v1', ...data }),
+    getTrustedVersion,
     child, spawn, openPath, events, recordGamePlaytime,
   }
 }
@@ -64,13 +64,13 @@ function loadLauncher({ platform = 'win32', spawnError, shellError = '', emulato
 // Exercise the page's actual callback without mounting its unrelated media,
 // catalog and import panels; its dependencies are the same closure bindings.
 function loadPlayButton(launchGame) {
-  const start = pageSource.indexOf('const launchSelectedGame = async () => {')
+  const start = pageSource.indexOf('const launchSelectedGame = async (version = actionVersion) => {')
   const end = pageSource.indexOf('\n  }', start) + 4
   const setLaunchState = vi.fn()
   const setLaunchError = vi.fn()
   const isRunningRef = { current: false }
   const launch = vm.runInNewContext(`(${pageSource.slice(start, end).replace('const launchSelectedGame = ', '')})`, {
-    canLaunch: true, launchState: 'idle', LAUNCH_STATE: { IDLE: 'idle', LAUNCHING: 'launching', RUNNING: 'running' },
+    isPlayableVersion: () => true, launchState: 'idle', LAUNCH_STATE: { IDLE: 'idle', LAUNCHING: 'launching', RUNNING: 'running' },
     closedDuringLaunchRef: { current: false }, isRunningRef,
     setLaunchState, setLaunchError, console: { error: vi.fn() },
     window: { electronAPI: { launchGame } }, game: { record_id: 37 }, actionVersion: { version: 'v1' },
@@ -81,6 +81,11 @@ function loadPlayButton(launchGame) {
 afterEach(() => vi.useRealTimers())
 
 describe('Windows game launch', () => {
+  test('resolves the version ID of the chosen build within its game record', async () => {
+    const launcher = loadLauncher()
+    expect(await launcher.launchIpc({ versionId: 22 })).toEqual({ success: true })
+    expect(launcher.getTrustedVersion).toHaveBeenCalledExactlyOnceWith(37, 'v1', 22)
+  })
   test('opens the Windows UAC path when an EXE spawn reports EACCES', async () => {
     vi.useFakeTimers()
     const launcher = loadLauncher({ spawnError: Object.assign(new Error('requires elevation'), { code: 'EACCES' }) })
