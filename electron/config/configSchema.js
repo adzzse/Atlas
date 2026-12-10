@@ -112,6 +112,7 @@ const buildDefaultConfig = (dataDir = '') => ({
     browserId: 'default',
     customBrowserPaths: [],
     detailClickSearchMode: 'browse',
+    autoOpenGameAbout: false,
   },
   // Stored as one JSON string: config.ini has no nested tables, so the
   // renderer parses this into per-action combos and writes it back as JSON.

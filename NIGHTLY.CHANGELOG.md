@@ -27,6 +27,7 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 - Windows games that require administrator access now fall back to the Windows UAC prompt when direct launch is denied. Launch errors are shown on the detail page instead of silently reporting success.
 
 ### Added
+- Settings → Interface can open a game's About panel by default when you enter its details.
 - The notification center has a more compact layout and lets you delete individual notifications.
 - A game's About panel now shows the changelog from its linked F95zone thread.
 - F95zone changelogs are saved locally and display a short preview with an option to expand the full thread history.

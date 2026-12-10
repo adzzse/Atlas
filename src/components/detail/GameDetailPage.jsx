@@ -238,9 +238,11 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   // under Appearance.detailLayout). editingLayout toggles drag-and-drop.
   const [detailLayout, setDetailLayout] = useState(DEFAULT_DETAIL_LAYOUT)
   const [editingLayout, setEditingLayout] = useState(false)
-  // The About/description panel is hidden by default; toggled by the info
-  // button in the action bar. Its Read More expansion is internal to the panel.
-  const [showInfo, setShowInfo] = useState(false)
+  // Scope visibility to this visit so the previous game's toggle can't open
+  // the panel while the next game's settings are loading.
+  const detailRecordId = game?.record_id
+  const [infoVisibility, setInfoVisibility] = useState(null)
+  const showInfo = infoVisibility?.recordId === detailRecordId && infoVisibility?.open === true
   // True once the sticky ActionBar has "stuck" (user scrolled past the hero).
   // Drives moving the Back button from the hero into the ActionBar.
   const [barStuck, setBarStuck] = useState(false)
@@ -414,7 +416,6 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   }, [game?.record_id, game?.isCatalogEntry, selectedVersion?.version_id, selectedVersion?.source_app_id])
 
   useEffect(() => {
-    setShowInfo(false)
     setLightboxIndex(null)
     // Seed synchronously from the derived flag so the panel renders the correct
     // state immediately — and, when the game prop changes on an already-mounted
@@ -466,9 +467,18 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
 
   useEffect(() => {
     let canceled = false
-    const loadImportConfig = async () => {
+    setInfoVisibility(null)
+    // Read on entry so changes saved by the separate Settings window apply.
+    const loadDetailConfig = async () => {
       try {
         const config = await window.electronAPI.getConfig?.()
+        if (!canceled) {
+          // A manual toggle while the request is pending takes precedence.
+          setInfoVisibility((current) => current ?? {
+            recordId: detailRecordId,
+            open: config?.Interface?.autoOpenGameAbout === true,
+          })
+        }
         const extensions = String(config?.Library?.extractionExtensions || 'zip,7z,rar')
           .split(',')
           .map((ext) => ext.trim().toLowerCase().replace(/^\./, ''))
@@ -491,12 +501,12 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
           console.warn('Failed to parse detail layout:', err)
         }
       } catch (err) {
-        console.warn('Failed to load archive extensions:', err)
+        console.warn('Failed to load game detail settings:', err)
       }
     }
-    loadImportConfig()
+    loadDetailConfig()
     return () => { canceled = true }
-  }, [])
+  }, [detailRecordId])
 
   useEffect(() => {
     const findScroller = (el) => {
@@ -1394,7 +1404,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
         editingLayout={editingLayout}
         onToggleEditLayout={() => setEditingLayout((v) => !v)}
         showInfo={showInfo}
-        onToggleInfo={() => setShowInfo((s) => !s)}
+        onToggleInfo={() => setInfoVisibility({ recordId: detailRecordId, open: !showInfo })}
       />
 
       {(canManageLocalTitle || canManageWishlist) && showLocalImportPanel && (

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import GameDetailPage from '../src/components/detail/GameDetailPage.jsx'
+import Interface from '../src/components/settings/Interface.jsx'
 
 beforeEach(() => {
   window.electronAPI = {
@@ -21,6 +22,58 @@ const renderGame = async (game) => {
   expect(window.electronAPI.updateLinksGet).not.toHaveBeenCalled()
   await act(async () => { fireEvent.click(screen.getByTitle('About & Description')) })
 }
+
+test('the saved Interface preference opens About on entry and keeps the manual choice during refresh', async () => {
+  const { buildDefaultConfig } = require('../electron/config/configSchema.js')
+  let config = buildDefaultConfig()
+  expect(config.Interface.autoOpenGameAbout).toBe(false)
+  window.electronAPI.getConfig.mockImplementation(async () => config)
+  window.electronAPI.saveSettings = vi.fn(async (settings) => {
+    config = { ...config, Interface: { ...config.Interface, ...settings.Interface } }
+    return { success: true }
+  })
+
+  const settings = render(<Interface />)
+  await act(async () => {})
+  const checkbox = screen.getByRole('checkbox', { name: 'Open game About by default' })
+  expect(checkbox.checked).toBe(false)
+  await act(async () => { fireEvent.click(checkbox) })
+  expect(window.electronAPI.saveSettings).toHaveBeenCalledWith({ Interface: { autoOpenGameAbout: true } })
+  settings.unmount()
+
+  const game = { record_id: 1, title: 'Example', versions: [], overview: 'Example description' }
+  const detail = render(<GameDetailPage game={game} />)
+  expect(await screen.findByText('Example description')).toBeTruthy()
+  fireEvent.click(screen.getByTitle('About & Description'))
+  await act(async () => { detail.rerender(<GameDetailPage game={{ ...game, isFavorite: true }} />) })
+  expect(screen.queryByText('Example description')).toBeNull()
+  await act(async () => { detail.rerender(<GameDetailPage game={{ ...game, record_id: 2 }} />) })
+  expect(screen.getByText('Example description')).toBeTruthy()
+  detail.unmount()
+
+  const reopenedSettings = render(<Interface />)
+  await act(async () => {})
+  const savedCheckbox = screen.getByRole('checkbox', { name: 'Open game About by default' })
+  expect(savedCheckbox.checked).toBe(true)
+  await act(async () => { fireEvent.click(savedCheckbox) })
+  reopenedSettings.unmount()
+
+  await act(async () => { render(<GameDetailPage game={game} />) })
+  expect(screen.queryByText('Example description')).toBeNull()
+})
+
+test('a late default cannot reopen About after the player closes it', async () => {
+  let loadConfig
+  window.electronAPI.getConfig.mockImplementationOnce(() => new Promise((resolve) => { loadConfig = resolve }))
+  const game = { record_id: 1, title: 'Example', versions: [], overview: 'Example description' }
+  render(<GameDetailPage game={game} />)
+  const button = screen.getByTitle('About & Description')
+  fireEvent.click(button)
+  expect(screen.getByText('Example description')).toBeTruthy()
+  fireEvent.click(button)
+  await act(async () => { loadConfig({ Interface: { autoOpenGameAbout: true } }) })
+  expect(screen.queryByText('Example description')).toBeNull()
+})
 
 test('About shows the changelog for the linked F95 thread', async () => {
   await renderGame({ f95_id: 42 })

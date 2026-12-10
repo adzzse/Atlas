@@ -38,6 +38,7 @@ const Interface = () => {
   // Where a detail-view metadata click lands. Shift-click always goes to the
   // other one. Lives in [Interface], so it uses the saveSettings() helper.
   const [detailClickSearchMode, setDetailClickSearchMode] = useState("browse");
+  const [autoOpenGameAbout, setAutoOpenGameAbout] = useState(false);
 
   const applyUpdateStatus = (status) => {
     if (!status?.status) return;
@@ -77,6 +78,7 @@ const Interface = () => {
       }
       setSearchFields(normalizeSearchFieldIds(config.Search?.defaultFields));
       setDetailClickSearchMode(interfaceSettings.detailClickSearchMode === "library" ? "library" : "browse");
+      setAutoOpenGameAbout(interfaceSettings.autoOpenGameAbout === true);
     });
 
     const removeUpdateListener = window.electronAPI.onUpdateStatus?.(
@@ -454,6 +456,20 @@ const Interface = () => {
         Clicking a creator, tag, or category in game details searches here.
         Shift-click always searches the other mode.
       </p>
+      <div className="border-t border-text opacity-25 my-2"></div>
+      <label className="flex items-center mb-2">
+        <span className="flex-1">Open game About by default</span>
+        <input
+          className="mr-5"
+          type="checkbox"
+          checked={autoOpenGameAbout}
+          onChange={(event) => {
+            const checked = event.target.checked;
+            setAutoOpenGameAbout(checked);
+            window.electronAPI.saveSettings({ Interface: { autoOpenGameAbout: checked } });
+          }}
+        />
+      </label>
       <div className="border-t border-text opacity-25 my-2"></div>
       {/* Applies live, no restart needed. */}
       <div className="flex items-center mb-2">
