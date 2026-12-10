@@ -251,6 +251,21 @@ describe('f95 challenge fallback', () => {
     expect(result.version).toBe('v21.0.0 wip.8194')
   })
 
+  it('loads the thread in a window when Chromium hits a redirect loop', async () => {
+    const html = f95page('true', spoiler('Changelog', '<b>v0.21</b><br>New notes') + bodyWithMega,
+      'thread-295917', 'Thirteenth Goddess [v0.21] [kereru~dev] | F95zone')
+    const { windowStub, fakeSes } = installStubs({ windowHtml: html, withPartition: true })
+    fakeSes.fetch.mockRejectedValueOnce(new Error('net::ERR_TOO_MANY_REDIRECTS'))
+    const updateLinks = fresh('../electron/ipc/updateLinks.js')
+
+    const result = await updateLinks.getUpdateLinks('295917', { force: true })
+
+    expect(windowStub.fetchThreadHtmlViaWindow).toHaveBeenCalledExactlyOnceWith(
+      '295917', COOKIES,
+    )
+    expect(result).toMatchObject({ ok: true, version: 'v0.21', changelog: 'v0.21\nNew notes' })
+  })
+
   it('throws the 403 when no window runtime is available', async () => {
     installStubs({ windowHtml: null })
     const updateLinks = fresh('../electron/ipc/updateLinks.js')

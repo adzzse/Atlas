@@ -99,19 +99,23 @@ export default function InfoPanel({ game, latestVersion, isUpdateAvailable }) {
         if (!shouldRefreshChangelog(snapshot, latestVersion)) return
       }
 
+      let status = snapshot?.changelog
+        ? 'Could not refresh from F95zone. Showing saved changelog.'
+        : CHANGELOG_ERROR
       try {
         const result = await request(snapshot ? { threadId, force: true } : { threadId })
         if (stale) return
         if (result?.ok) {
           setF95Result({ threadId, changelog: result.changelog, version: result.version, status: '' })
-        } else if (!snapshot) {
-          const needsSignIn = ['NO_SESSION', 'NOT_LOGGED_IN'].includes(result?.code)
-          const status = needsSignIn ? 'Sign in to F95zone in Settings to view the changelog.' : CHANGELOG_ERROR
-          setF95Result({ threadId, status })
+          return
+        }
+        if (['NO_SESSION', 'NOT_LOGGED_IN'].includes(result?.code)) {
+          status = 'Sign in to F95zone in Settings to view the changelog.'
         }
       } catch {
-        if (!stale && !snapshot) setF95Result({ threadId, status: CHANGELOG_ERROR })
+        // IPC errors use the same status as a failed F95 request.
       }
+      if (!stale) setF95Result({ threadId, ...snapshot, status })
     }
 
     loadChangelog()
@@ -171,13 +175,14 @@ export default function InfoPanel({ game, latestVersion, isUpdateAvailable }) {
               <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.08em', color: 'var(--color-muted)', textTransform: 'uppercase', marginBottom: 8 }}>
                 Changelog
               </div>
-              {changelog ? (
+              {changelog && (
                 <ChangelogText
                   key={threadId || game.record_id || game.title}
                   changelog={changelog}
                   version={currentF95?.version || latestVersion}
                 />
-              ) : (
+              )}
+              {changelogStatus && (
                 <div role="status" style={{ color: 'var(--color-muted)', fontSize: 12 }}>{changelogStatus}</div>
               )}
             </div>

@@ -144,11 +144,13 @@ async function fetchThreadHtml(threadId, reuseSession) {
       cookies: cookieNames(),
       error: `${err.message || err} cause=${err?.cause?.code || err?.cause?.message || 'n/a'}`,
     }, { devtools: true });
-    throw err;
+    // A redirect loop rejects before the HTTP challenge handler can run.
+    // Give F95 one normal browser navigation using the same signed-in session.
+    if (!sesFetch || err.message !== "net::ERR_TOO_MANY_REDIRECTS" || !forumWindowFetch.isAvailable()) throw err;
   }
   stages.attemptMs += Date.now() - attemptStartedAt;
   // A library batch must stop submitting requests when the forum throttles it.
-  if (response.status === 429) {
+  if (response?.status === 429) {
     const error = new Error("F95zone is limiting requests. Try again later.");
     error.code = "RATE_LIMITED";
     throw error;
@@ -159,6 +161,17 @@ async function fetchThreadHtml(threadId, reuseSession) {
   try {
     // await so a failed window fallback lands in the catch below, not out
     // into the caller as an unlogged rejection.
+    if (!response) {
+      appLog.write("f95-links", {
+        event: "window-fallback",
+        threadId: String(threadId),
+        reason: "ERR_TOO_MANY_REDIRECTS",
+      }, { devtools: true });
+      const windowStartedAt = Date.now();
+      const html = await forumWindowFetch.fetchThreadHtmlViaWindow(threadId, explicitCookies);
+      stages.windowMs = Date.now() - windowStartedAt;
+      return { html, stages };
+    }
     return await forumWindowFetch.withWindowFallback(threadId, explicitCookies, {
       siteLabel: "F95zone",
       response,

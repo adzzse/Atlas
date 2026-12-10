@@ -131,6 +131,7 @@ test('About keeps the saved snapshot if revalidation fails', async () => {
   window.electronAPI.updateLinksGet.mockRejectedValueOnce(new Error('offline'))
   await renderGame({ f95_id: 42 })
   expect(screen.getByText('Saved offline')).toBeTruthy()
+  expect(screen.getByRole('status').textContent).toBe('Could not refresh from F95zone. Showing saved changelog.')
   expect(window.electronAPI.updateLinksGet).toHaveBeenCalledWith({ threadId: 42, force: true })
 })
 
