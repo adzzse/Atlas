@@ -18,6 +18,7 @@ const { getSteamIDbyRecord } = require('../db/steam')
 const { getGogIDbyRecord, addGogMapping } = require('../db/gog')
 const { fetchAndStoreGogData } = require('../scanners/gogscanner')
 const { applyMediaSources } = require('../db/mediaSources')
+const { withholdLcMediaCandidates, withholdLcDetails } = require('../db/gamesPlusGate')
 const { calculatePathSize } = require('../pathSize')
 const { runDatabaseAudit, getInvalidMappingCount } = require('../db/audit')
 const { getCatalogIndexStatus, rebuildCatalogIndex, isRebuildInFlight, advanceWatermark, LAST_TRACKED_ATLAS_ID_KEY } = require('../db/catalogIndex')
@@ -338,8 +339,14 @@ function registerGamesHandlers(ctx) {
     const list = Array.isArray(data) ? data : [data]
     const exists = await Promise.all(list.map(bannerFileExists))
     const mediaStorageMode = getMediaStorageMode()
-    if (Array.isArray(data)) return data.map((g, i) => applyMediaSources(g, { sourceOrder, mediaStorageMode, bannerFileExists: exists[i] }))
-    return applyMediaSources(data, { sourceOrder, mediaStorageMode, bannerFileExists: exists[0] })
+    // Build the local and remote fallbacks before removing restricted LC art
+    // and metadata so other sources can still supply the image.
+    const resolve = (game, index) =>
+      withholdLcDetails(withholdLcMediaCandidates(applyMediaSources(game, {
+        sourceOrder, mediaStorageMode, bannerFileExists: exists[index],
+      })))
+    if (Array.isArray(data)) return data.map(resolve)
+    return resolve(data, 0)
   }
 
   ipcMain.handle('add-game', async (event, game) => {

@@ -1,8 +1,14 @@
 # Change note
 
-Sổ theo dõi tùy biến của `adzzse/Atlas`, lập ngày **03/09/2026**, cập nhật theo code/test ngày **29/11/2026**. Dùng để đối chiếu sau mỗi lần đưa thay đổi từ Nightly gốc vào Fork; không thay thế `CHANGELOG.md` và `NIGHTLY.CHANGELOG.md` của upstream.
+Sổ theo dõi tùy biến của `adzzse/Atlas`, lập ngày **03/09/2026**, cập nhật theo code/test ngày **10/12/2026**. Dùng để đối chiếu sau mỗi lần đưa thay đổi từ Nightly gốc vào Fork; không thay thế `CHANGELOG.md` và `NIGHTLY.CHANGELOG.md` của upstream.
 
 ## 1. Trạng thái source và mốc lịch sử
+
+### Source đối chiếu ngày 10/12/2026
+
+- Fork trước merge `0fcc2030e719eb5cb458693c1142a9378e4aa02a`, trùng `origin/fork` sau fetch. Merge base `b09f26331959db370ef0241013a8c18a76a1c349`.
+- Target `upstream/nightly` tại `e4a03c2ab29b0a586483c9417c3f9241974d1bad` (Nightly `0.9.16-nightly.528`). Trước merge, Fork ahead/behind target **38/15**, local so với `origin/fork` **0/0**. Merge chứa note này có parent thứ nhất là `0fcc203`, parent thứ hai là `e4a03c2`.
+- Version nền vẫn `0.9.16`, lockfile không đổi. Xem mục 10 cho các quyết định, kết quả kiểm tra và phạm vi runtime.
 
 ### Source đối chiếu ngày 29/11/2026
 
@@ -211,6 +217,26 @@ Sổ theo dõi tùy biến của `adzzse/Atlas`, lập ngày **03/09/2026**, c�
 - Mã: `src/components/library/bannerLayout/BannerLayoutRenderer.jsx`, `bannerLayoutSchema.js`, `src/components/settings/bannerEditor/BannerLayoutEditor.jsx`.
 - Kiểm chứng: `tests/banner-category-condition.test.jsx`.
 
+### F23 — Changelog F95 trong About và làm mới cả thư viện
+
+- About hiển thị changelog của thread F95 liên kết, ưu tiên snapshot lưu local và cho phép mở toàn bộ lịch sử. Nội dung đã lưu vẫn đọc được khi yêu cầu mới lỗi. Updates có thao tác làm mới changelog cả thư viện với tiến độ nền, nút dừng và thông báo kết quả.
+- Mã và test: `electron/downloads/xenforoThreadParser.js`, `electron/ipc/updateLinks.js`, `src/components/detail/page/InfoPanel.jsx`, `src/hooks/useF95ChangelogRefresh.js`, `tests/detail-f95-changelog.test.jsx`, `tests/update-links-fallback.test.js`, `tests/update-all-session.test.jsx`.
+
+### F24 — Xóa thông báo và đồng bộ badge Windows
+
+- Cho xóa từng thông báo đã lưu. Badge chưa đọc của Atlas và taskbar theo Notification Center, kể cả sau lần restore; thông báo kiểm tra bản cập nhật mà Atlas đã mới nhất không tính vào số chưa đọc. Cửa sổ nhúng forum không quản lý badge Atlas. Nút Notifications và About có hover và focus phù hợp theme.
+- Mã và test: `src/components/ui/toast/ToastContext.jsx`, `src/components/ui/toast/NotificationCenter.jsx`, `electron/downloads/disableWebBadging.js`, `electron/main.js`, `tests/notifications.test.jsx`.
+
+### F25 — Giữ nhiều bản cài và chọn bản khi Play
+
+- Giữ các chapter, bản nén và side story có thể cài trong danh sách nguồn. Thread có nhiều bản mặc định thêm bản được chọn song song. Play mở danh sách khi có hơn một bản chạy được, kể cả khi hai bản trùng tên version, và launch theo version ID. Một bản chạy được thì Play chạy thẳng.
+- Mã và test: `electron/downloads/xenforoThreadParser.js`, `electron/ipc/downloads.js`, `src/components/downloads/InstallModal.jsx`, `src/components/downloads/UpdateModal.jsx`, `src/components/detail/GameDetailPage.jsx`, `tests/f95-thread-parts.test.js`, `tests/downloads-install-version.test.js`, `tests/update-modal-options.test.jsx`, `tests/detail-dialogs.test.jsx`, `tests/game-launch.test.js`.
+
+### F26 — Tự mở About khi vào game
+
+- Settings → Interface → Open game About by default lưu dưới `Interface.autoOpenGameAbout`, mặc định tắt. Khi bật, About mở lúc vào game. Nút ⓘ vẫn đóng/mở trong lượt xem và việc tải lại metadata game hiện tại giữ lựa chọn thủ công.
+- Mã và test: `electron/config/configSchema.js`, `src/components/settings/Interface.jsx`, `src/components/detail/GameDetailPage.jsx`, `tests/detail-f95-changelog.test.jsx`.
+
 ## 3. Checklist khi Nightly có bản mới
 
 Thông báo Nightly ≠ merge source ≠ phát hành Fork ≠ cài binary. Hiện **không có auto-merge upstream vào Fork**; CI chỉ build mã đã được đưa lên branch `fork`.
@@ -319,6 +345,9 @@ Thêm một dòng sau mỗi lần tích hợp; giữ các mốc cũ để truy v
 | 04/11/2026 | `0.9.15-nightly.518` / `464cdc0468f53d91a27b15f2d7ea6d97647ef262` | Merge commit chứa note này; parents `6f3bd03` + `464cdc0` | F01–F19 giữ hành vi; dùng các sửa Browse/delete/LC và modal của Nightly theo mục 7 | Check PASS: 197 files, 1.993 passed, 7 skipped; runtime chưa thử | PARTIAL ở mức bản cài; merge thường, không viết lại lịch sử đã push |
 | 14/11/2026 | SHA `a2d71982c2355640aedce76c4054b4c8a5ad38a6`; nền `0.9.15` | Merge chứa note này; parents `1e1f1b5` + `a2d7198` | Giữ F01–F19, nhận sửa LC/resolver/media, ánh xạ cấu hình LC cho Fork theo mục 8 | Check PASS: 202 files, 2.048 passed/7 skipped; focused 20 files/197 tests PASS; runtime chưa thử | Merge thường; không cài app hay sửa dữ liệu cá nhân |
 
+| 29/11/2026 | `0.9.16-nightly.526` / `b09f263` | `39de426` / `v0.9.16-fork.24` | Giữ F01–F22 theo mục 9 | Check PASS, 2.526 passed / 7 skipped; fixture chuột Windows PASS | Prerelease đủ assets, chưa thử cài |
+| 10/12/2026 | `0.9.16-nightly.528` / `e4a03c2` | Merge chứa note này, parents `0fcc203` + `e4a03c2` | Giữ F01–F26, tích hợp Games+ và media theo mục 10 | Xem mục 10 | Prerelease theo dõi theo SHA của merge |
+
 Khi thêm tùy biến: ghi mã F mới, hành vi cần giữ, file/test, commit và bằng chứng; không xóa mục cũ chỉ vì upstream thay cấu trúc file.
 
 ## 7. Đối chiếu tích hợp ngày 04/11/2026
@@ -390,3 +419,22 @@ Nightly `.525` thay Release Date sort bằng New Releases theo thứ tự vào c
 - **PASS — Windows fixture:** Electron 42.5.2 với hồ sơ tạm, preload thật và handler native của main xử lý Windows XBUTTON/app-command, sự kiện chuột ở web content và Back sau reload. Hai nút đi đúng một bước. Test fixture kiểm chứng phần điều hướng, còn thiết bị chuột thật, tray thực tế, UAC, dịch vụ bên ngoài và updater cài bản mới chưa được thử.
 - Bản dựng phát hành được theo dõi trên workflow `Atlas Fork Prerelease` theo merge commit chứa mục này. Thông tin cài đặt cũ trong note là mốc lịch sử.
 - AI assistance — **Codex (GPT-6)** giải quyết xung đột Git, tích hợp lịch sử và phím chuột trong `src/App.jsx`, `src/hooks/useViewHistory.js`, `src/hooks/useMouseShortcuts.js`, `src/lib/navigationHistory.js`, thay hook chuột cũ, cập nhật các test liên quan và hai file ghi chú. Phần cập nhật Nightly còn lại đến từ upstream.
+
+## 10. Đối chiếu tích hợp ngày 10/12/2026
+
+Nightly `.527` tắt Games+/AI+ theo mặc định. Tài khoản Plus đã xác minh có thể bật trong Settings → Accounts. Khi tắt, Browse giữ game có nguồn F95/Steam/GOG và ẩn dữ liệu, media và link Games+ của LewdCorner. API key tùy chọn được kiểm tra trước khi lưu mã hóa và dùng cho việc xác minh Plus, cả Plus mua bằng điểm. Ảnh và link tải vẫn cần đăng nhập forum. Yêu cầu LewdCorner của Chromium được giới hạn tối đa 4 cùng lúc và cách nhau 100 ms, URL được Chromium nhận diện là có thể phục vụ từ cache bỏ qua hàng đợi sau khi kiểm tra quyền. Nightly `.528` mở menu Add Game lên trên trong side rail.
+
+| Phạm vi | Quyết định và kiểm chứng |
+| --- | --- |
+| F01–F08, F15, F18–F21, F24 | **Giữ** feed/release Fork, bảo toàn dữ liệu, UAC, tray và điều hướng cửa sổ, lịch sử chuột và Notification Center/badge. Các thay đổi trong main/preload thêm IPC API key và xử lý media LewdCorner, giữ wiring Fork của Windows và updater. |
+| F09–F10, F14 | **Kết hợp** lọc và giới hạn tải LewdCorner với deadline ảnh 30 giây, bỏ qua URL lỗi, cập nhật missing-only và media một lần sau promote. IPC giữ ảnh tải sẵn và fallback F95 rồi lọc media/chi tiết Games+ riêng. Test hành vi `downloaded-banner-preference`, `gamesplus-access`, `media-download-resilience`, `wishlist-download-media`. |
+| F11–F13, F16–F17, F22 | **Giữ** sort Library/Wishlist, ẩn game collection, creator folders, meta ngày/metrics và badge VN. Tiêu chí Browse mới chỉ áp dụng riêng cho mục LewdCorner bị hạn chế. |
+| F23, F25–F26 | **Giữ** changelog F95 và refresh nền, danh sách bản tải/cài, Play chooser và setting tự mở About. Tích hợp lọc tab nguồn trong UpdateModal và dùng trường `lcWithheld` từ upstream. Các test `detail-f95-changelog`, `update-all-session`, `f95-thread-parts`, `update-modal-options`, `detail-dialogs`, `game-launch` bao phủ các luồng Fork này. |
+| Games+ và menu Add Game | **Dùng upstream** cho tùy chọn Accounts, quyền theo nguồn, kiểm tra API key và menu mở lên. Kiểm tra quyền hiện tại trước khi trả link trong cache hoặc gửi yêu cầu ảnh đang chờ. |
+
+- **PASS — source:** `npm ci` và `npm run check` exit 0 trên Node 22.20.0. Lint 0 lỗi và 74 cảnh báo, contract scripts đạt, **253 file test, 2.603 test pass, 7 skipped**, renderer build thành công. Npm báo 36 cảnh báo audit trên lockfile giữ nguyên. Các test mới tái hiện trước khi sửa: mất ảnh dự phòng F95, link Games+ trong cache còn trả được, và yêu cầu ảnh đã xếp hàng giữ quyền cũ.
+- **PASS — Windows fixture:** Electron 42.5.2, hồ sơ tạm, preload thật và các handler main hiện tại. Back/Forward đi đúng một bước qua XBUTTON và sự kiện web content. Tải lại cửa sổ rồi Back vẫn dùng lịch sử đúng.
+- **PASS — phạm vi merge:** 57 đường dẫn từ Nightly, thêm note và test hồi quy ảnh. 102 đường dẫn tùy biến không giao nhau giữ nguyên so với fork trước merge. `git diff --check` và `git diff --cached --check` đạt.
+- AI assistance — **Codex (GPT-6)** gỡ xung đột trong `NIGHTLY.CHANGELOG.md`, `electron/ipc/games.js` và `src/components/detail/GameDetailPage.jsx`; sửa kiểm tra quyền trong `electron/ipc/lcLinks.js` và `electron/main.js`; viết hồi quy trong `tests/downloaded-banner-preference.test.js`, `tests/gamesplus-access.test.js`, `tests/lc-links-cache.test.js` và cập nhật note này.
+
+- Phạm vi runtime: dùng hồ sơ Electron tạm cho luồng nút chuột Windows. Chưa thử app đã cài, trình cài đặt/updater, tray thật, tài khoản LewdCorner hoặc CDN sống. Các hộp thoại chi tiết/link đang mở có thể giữ nội dung đã hiển thị tới lần tải lại dữ liệu; các yêu cầu mới kiểm tra quyền theo thiết lập hiện tại.
