@@ -1,5 +1,5 @@
 import LibraryDestination from '../library/LibraryDestination.jsx'
-import { useState, useEffect, useRef } from 'react'
+import { createRef, useState, useEffect, useRef } from 'react'
 import RatingModal from './RatingModal.jsx'
 import {
   PERSONAL_RATING_CATEGORIES, RATING_MAX,
@@ -185,6 +185,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   const [metadataSourceOrder, setMetadataSourceOrder] = useState(null)
   const [installSourceModalOpen, setInstallSourceModalOpen] = useState(false)
   const [playVersionModalOpen, setPlayVersionModalOpen] = useState(false)
+  const [uninstallPickerOpen, setUninstallPickerOpen] = useState(false)
   // Why a folder could not be opened. shell.openPath RESOLVES with an error
   // string rather than throwing, and this result used to be discarded outright,
   // so a click on a folder that had been moved did nothing at all.
@@ -584,7 +585,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   // Escape closes the page, but only when nothing else owns the key: the
   // lightbox closes itself and open modals keep focus.
   useEffect(() => {
-    const modalOpen = ratingModalOpen || refreshModalOpen || installSourceModalOpen || Boolean(folderError) || Boolean(dialog)
+    const modalOpen = ratingModalOpen || refreshModalOpen || installSourceModalOpen || uninstallPickerOpen || Boolean(folderError) || Boolean(dialog)
     const onKey = (event) => {
       if (event.key !== 'Escape') return
       if (!escClosesDetail({
@@ -597,7 +598,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [lightboxIndex, ratingModalOpen, refreshModalOpen, installSourceModalOpen, folderError, dialog, onBack])
+  }, [lightboxIndex, ratingModalOpen, refreshModalOpen, installSourceModalOpen, uninstallPickerOpen, folderError, dialog, onBack])
 
   // Authoritative launch state, driven by the main process: RUNNING is held for
   // the lifetime of the game process (tracked launches) and released on exit.
@@ -610,6 +611,8 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
     // Switching records starts from a clean slate; the query below re-asserts
     // RUNNING if this particular title happens to be running.
     setPlayVersionModalOpen(false)
+    setUninstallPickerOpen(false)
+    setDialog((current) => current?.uninstallRecordId ? null : current)
     isRunningRef.current = false
     closedDuringLaunchRef.current = false
     setLaunchState(LAUNCH_STATE.IDLE)
@@ -675,8 +678,19 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   const canBlacklist = canManageWishlist && game.hasInstalledVersion !== true
   const versionOptions = sortVersionsDesc(game.versions || [])
   const playableVersions = versionOptions.filter(isPlayableVersion)
+  // Store-managed installs should go through their clients. An imported local
+  // build can have its own folder even when the title has a store mapping.
+  const uninstallableVersions = versionOptions.filter((version) =>
+    version.isInstalled !== false && version.game_path &&
+    version.source !== 'steam' && version.source !== 'gog' && !isSteamInstallPath(version.game_path),
+  )
   const canLaunch = playableVersions.length > 0
   const selectedVersionCanLaunch = isPlayableVersion(actionVersion)
+  useEffect(() => {
+    if (uninstallableVersions.length === 0 || launchState !== LAUNCH_STATE.IDLE) {
+      setUninstallPickerOpen(false)
+    }
+  }, [uninstallableVersions.length, launchState])
   const canInstallFromDetail = !canLaunch && (canManageWishlist || canManageLocalTitle || game.hasInstalledVersion === false)
   const importPanelMode = canManageWishlist ? 'catalog' : 'local'
   const latestVersion = game.latestVersion || game.latest_version || ''
@@ -1215,6 +1229,58 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
     }
   }
 
+  // The folder-only IPC leaves the version and title records available for
+  // playstate, play history, and reinstalling later.
+  const confirmUninstall = (version) => {
+    const recordId = game.record_id
+    const markFinished = createRef()
+    openConfirm({
+      uninstallRecordId: recordId,
+      title: 'Uninstall game files',
+      body: (
+        <div className="space-y-3">
+          <p>Delete the installation of <strong>{game.title}</strong> ({version.version || 'Unknown version'})?</p>
+          <p className="rounded border border-border bg-primary px-2 py-1.5 font-mono text-xs break-all">{version.game_path}</p>
+          <p className="rounded border border-warning/50 bg-warning/10 px-2 py-1.5">
+            <strong className="text-warning">This cannot be undone.</strong> Everything in this folder will be deleted, including any save files and mods stored there. Back up anything you want to keep.
+          </p>
+          <p>Atlas keeps this game in your Library with its playstate. After removing the last installation, you can find it under <strong>Uninstalled titles</strong>.</p>
+          {titlePlaystate !== 'finished' && (
+            <label className="inline-flex cursor-pointer items-center gap-2">
+              <input ref={markFinished} type="checkbox" />
+              Mark this game as Finished
+            </label>
+          )}
+        </div>
+      ),
+      confirmLabel: 'Delete Files',
+      tone: 'danger',
+      onConfirm: () => runDialogAction(async () => {
+        if (isRunningRef.current) {
+          showAlert('Game is running', 'Close the game before uninstalling it.')
+          return
+        }
+        const finishGame = markFinished.current?.checked
+        let filesRemoved = false
+        try {
+          const result = await window.electronAPI.deleteFolderRecursive({ recordId, folderPath: version.game_path })
+          if (!result?.success) throw new Error(result?.error || 'Could not delete the game folder.')
+          filesRemoved = true
+          if (finishGame) {
+            const saved = await window.electronAPI.setGamePlaystate(recordId, 'finished')
+            if (!saved?.success) throw new Error(saved?.error || 'Playstate update failed.')
+          }
+          setDialog(null)
+        } catch (error) {
+          if (filesRemoved) showAlert('Files removed', `Could not mark the game as Finished. ${error.message}`)
+          else showAlert('Uninstall failed', error.message)
+        } finally {
+          onRefresh?.(recordId)
+        }
+      }),
+    })
+  }
+
   const removeTitleFromLibrary = async () => {
     if (!canManageLocalTitle) return
     openConfirm({
@@ -1387,6 +1453,10 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
         onOpenSteam={openSteam}
         onOpenGog={openGog}
         onUninstallSteam={uninstallSteam}
+        onUninstall={canManageLocalTitle && uninstallableVersions.length > 0 ? () => {
+          if (uninstallableVersions.length === 1) confirmUninstall(uninstallableVersions[0])
+          else setUninstallPickerOpen(true)
+        } : null}
         onToggleLocalImport={() => setShowLocalImportPanel((value) => !value)}
         onRemoveTitle={removeTitleFromLibrary}
         onDeleteTitle={deleteTitleAndFiles}
@@ -1939,6 +2009,23 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
           setPlayVersionModalOpen(false)
           const version = playableVersions.find((entry) => (entry.version_id ?? entry.version) === versionId)
           if (version) playVersion(version)
+        }}
+      />
+
+      <ActionChoiceModal
+        open={uninstallPickerOpen}
+        title="Choose a version to uninstall"
+        choices={uninstallPickerOpen ? uninstallableVersions.map((version) => ({
+          id: version.version_id ?? version.game_path,
+          label: version.version || 'Unknown version',
+          description: version.game_path,
+          icon: 'fas fa-hard-drive',
+        })) : []}
+        onClose={() => setUninstallPickerOpen(false)}
+        onSelect={(versionId) => {
+          setUninstallPickerOpen(false)
+          const version = uninstallableVersions.find((entry) => (entry.version_id ?? entry.game_path) === versionId)
+          if (version) confirmUninstall(version)
         }}
       />
 

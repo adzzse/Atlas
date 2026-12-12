@@ -22,7 +22,7 @@ export default function ActionBar({
   canManageFavorite = false, isFavorite = false, favoriteBusy = false,
   launchState, isRefreshingMedia, canManageLocalTitle = true,
   onLaunch, playOpensPicker = false, onOpenProperties, onToggleWishlist, onRefreshMedia,
-  onOpenWebsite, onOpenSteam, onOpenGog, onUninstallSteam, onToggleFavorite, onToggleLocalImport,
+  onOpenWebsite, onOpenSteam, onOpenGog, onUninstallSteam, onUninstall, onToggleFavorite, onToggleLocalImport,
   onRemoveTitle, onDeleteTitle, onBack, onToggleEditLayout, editingLayout = false,
   onToggleInfo, showInfo = false, showBack = false,
   // Opens the mirror picker. Falls back to the old behaviour when the
@@ -361,6 +361,21 @@ export default function ActionBar({
           {onOpenGog && (
             <button onClick={onOpenGog} title="Open on GOG" style={iconBtn(false)} className="hover:bg-secondary hover:border-border">
               <GogIcon size={16} />
+            </button>
+          )}
+          {onUninstall && (
+            <button
+              type="button"
+              onClick={onUninstall}
+              disabled={launchState !== LAUNCH_STATE.IDLE}
+              aria-label="Uninstall game files"
+              aria-haspopup="dialog"
+              title={launchState === LAUNCH_STATE.IDLE ? 'Uninstall game files' : 'Close the game to uninstall'}
+              style={{ ...iconBtn(launchState !== LAUNCH_STATE.IDLE), width: 'auto', minWidth: 34 }}
+              className="shrink-0 gap-1.5 text-xs hover:bg-secondary hover:border-border md:px-2"
+            >
+              <i className="fas fa-hard-drive" aria-hidden="true" style={{ fontSize: 13 }}></i>
+              <span className="hidden md:inline">Uninstall</span>
             </button>
           )}
           {onUninstallSteam && (

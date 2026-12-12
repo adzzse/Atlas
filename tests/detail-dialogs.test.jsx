@@ -12,6 +12,9 @@ beforeEach(() => {
     onGameRunState: vi.fn(() => () => {}),
     openExternalUrl: vi.fn(async () => {}),
     setSelectedGameVersion: vi.fn(async () => ({ success: true })),
+    deleteFolderRecursive: vi.fn(async () => ({ success: true })),
+    deleteTitle: vi.fn(async () => ({ success: true })),
+    setGamePlaystate: vi.fn(async () => ({ success: true })),
     refreshGameMedia: vi.fn(async () => ({
       success: true, failed: 2, errors: ['CDN timed out'], previewUrls: [],
     })),
@@ -164,4 +167,72 @@ test('an uninstalled Steam version still has an install action when a local buil
   fireEvent.click(screen.getByRole('button', { name: 'More install options' }))
   fireEvent.click(screen.getByRole('menuitem', { name: 'Install Selected Steam Version' }))
   await waitFor(() => expect(window.electronAPI.openExternalUrl).toHaveBeenCalledWith('steam://install/901'))
+})
+
+test('Uninstall warns which files are deleted and can mark the retained title Finished', async () => {
+  const onRefresh = vi.fn()
+  await openDetails({ onRefresh, game: {
+    record_id: 41, title: 'Forbidden Thoughts', versions: [chapterTwo, missingChapter],
+  } })
+  fireEvent.click(screen.getByRole('button', { name: 'Uninstall game files' }))
+  const warning = screen.getByRole('dialog', { name: 'Uninstall game files' })
+  expect(within(warning).getByText(chapterTwo.game_path)).toBeTruthy()
+  expect(within(warning).getByText(/keeps this game in your Library/)).toBeTruthy()
+  expect(within(warning).getByText(/save files and mods/)).toBeTruthy()
+  expect(window.electronAPI.deleteFolderRecursive).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(window.electronAPI.deleteFolderRecursive).not.toHaveBeenCalled()
+  expect(window.electronAPI.setGamePlaystate).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Uninstall game files' }))
+  const finish = screen.getByRole('checkbox', { name: 'Mark this game as Finished' })
+  expect(finish.checked).toBe(false)
+  fireEvent.click(finish)
+  fireEvent.click(screen.getByRole('button', { name: 'Delete Files' }))
+  await waitFor(() => expect(onRefresh).toHaveBeenCalledWith(41))
+  expect(window.electronAPI.deleteFolderRecursive).toHaveBeenCalledExactlyOnceWith({
+    recordId: 41, folderPath: chapterTwo.game_path,
+  })
+  expect(window.electronAPI.setGamePlaystate).toHaveBeenCalledExactlyOnceWith(41, 'finished')
+  expect(window.electronAPI.deleteTitle).not.toHaveBeenCalled()
+  expect(screen.queryByRole('heading', { name: 'Uninstall game files' })).toBeNull()
+})
+
+test('Uninstall offers only installed local builds and deletes only the chosen folder', async () => {
+  const onRefresh = vi.fn()
+  await openDetails({ onRefresh, game: {
+    record_id: 41, title: 'Mixed game', playstate: 'finished', steam_id: 900,
+    versions: [
+      chapterTwo, sideStory, missingChapter,
+      { version_id: 11, version: 'Steam Season', source: 'steam', source_app_id: '901', isInstalled: true, game_path: 'D:/Steam/steamapps/common/Season' },
+      { version_id: 12, version: 'GOG build', source: 'gog', source_app_id: '902', isInstalled: true, game_path: 'D:/GOG/Season' },
+    ],
+  } })
+  fireEvent.click(screen.getByRole('button', { name: 'Uninstall game files' }))
+  const picker = screen.getByRole('dialog', { name: 'Choose a version to uninstall' })
+  expect(within(picker).getAllByRole('button')).toHaveLength(3)
+  expect(within(picker).getByRole('button', { name: /Chapter 2/ })).toBeTruthy()
+  fireEvent.click(within(picker).getByRole('button', { name: /Side Story/ }))
+  expect(window.electronAPI.deleteFolderRecursive).not.toHaveBeenCalled()
+  expect(screen.queryByRole('checkbox', { name: 'Mark this game as Finished' })).toBeNull()
+  const warning = screen.getByRole('dialog', { name: 'Uninstall game files' })
+  expect(within(warning).getByText(sideStory.game_path)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Delete Files' }))
+  await waitFor(() => expect(onRefresh).toHaveBeenCalledWith(41))
+  expect(window.electronAPI.deleteFolderRecursive).toHaveBeenCalledExactlyOnceWith({
+    recordId: 41, folderPath: sideStory.game_path,
+  })
+  expect(window.electronAPI.setGamePlaystate).not.toHaveBeenCalled()
+})
+
+test('a failed uninstall reports the error and skips marking the title Finished', async () => {
+  window.electronAPI.deleteFolderRecursive.mockResolvedValue({ success: false, error: 'Folder is in use' })
+  await openDetails({ game: { record_id: 41, title: 'Forbidden Thoughts', versions: [chapterTwo] } })
+  fireEvent.click(screen.getByRole('button', { name: 'Uninstall game files' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Mark this game as Finished' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Delete Files' }))
+  expect(await screen.findByText('Folder is in use')).toBeTruthy()
+  expect(window.electronAPI.setGamePlaystate).not.toHaveBeenCalled()
+  expect(window.electronAPI.deleteTitle).not.toHaveBeenCalled()
 })

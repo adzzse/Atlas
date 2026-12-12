@@ -1,3 +1,4 @@
+import { useId } from 'react'
 import { useEscapeKey } from '../../hooks/useEscapeKey.js'
 
 // Shared confirmation/alert modal, replacing
@@ -21,6 +22,7 @@ export default function ConfirmModal({
   onConfirm,
   onCancel,
 }) {
+  const titleId = useId()
   useEscapeKey(() => { if (!busy) onCancel?.() }, open)
 
   if (!open) return null
@@ -36,6 +38,9 @@ export default function ConfirmModal({
       onClick={() => { if (!busy) onCancel?.() }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={title ? titleId : undefined}
         className="bg-secondary border border-border rounded-md max-w-lg w-full shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
@@ -44,7 +49,7 @@ export default function ConfirmModal({
             one, so the body reads as a distinct section. */}
         {title && (
           <div className="px-4 py-3 border-b border-border">
-            <h2 className="text-lg font-semibold">{title}</h2>
+            <h2 id={titleId} className="text-lg font-semibold">{title}</h2>
           </div>
         )}
         <div className="px-4 py-4 text-sm whitespace-pre-line">{body}</div>
