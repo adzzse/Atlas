@@ -1,10 +1,5 @@
-// Builds the "Add to" / "Remove from" context-menu entries shared by the
-// library grid banners (GameBanner.jsx) and the library tree (GameTree.jsx),
-// so both menus stay identical as collections change.
-//
-// These are native Electron menu templates — the renderer sends a plain
-// serializable template over `show-context-menu` and the main process attaches
-// the click handlers (see electron/ipc/windows.js processTemplate).
+// Collection tiles and the game's collection submenus share the themed menu
+// and send their action payloads through the same dispatch.
 
 // Kept out of App.jsx so the native action payload can be tested; a dispatch
 // name typo otherwise leaves a menu item that silently does nothing.
@@ -13,6 +8,7 @@ export function buildCollectionContextMenu(collection) {
   return [
     {
       label: 'Edit Collection',
+      icon: 'fa-pen',
       data: {
         action: 'collectionRenameRequested',
         collectionId: collection.id,
@@ -33,6 +29,7 @@ export function buildCollectionContextMenu(collection) {
     },
     {
       label: 'Tag All Games…',
+      icon: 'fa-tags',
       data: {
         action: 'collectionBulkTagRequested',
         collectionId: collection.id,
@@ -42,6 +39,8 @@ export function buildCollectionContextMenu(collection) {
     { type: 'separator' },
     {
       label: 'Delete Collection',
+      icon: 'fa-trash',
+      danger: true,
       data: {
         action: 'collectionDeleteRequested',
         collectionId: collection.id,

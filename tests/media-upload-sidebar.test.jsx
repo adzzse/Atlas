@@ -3,6 +3,7 @@ import { describe, it, expect, afterEach, beforeAll, afterAll, vi } from 'vitest
 import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import MediaTab from '../src/components/detail/window/MediaTab.jsx'
+import { ContextMenuProvider } from '../src/components/ui/ContextMenuProvider.jsx'
 
 const noop = () => {}
 
@@ -30,6 +31,7 @@ const defaultBindings = () => ({
 })
 
 const api = {
+  runContextAction: vi.fn(async () => ({ success: true })),
   onCustomMediaProgress: noop,
   removeCustomMediaProgressListener: noop,
   getConfig: vi.fn(async () => defaultBindings()),
@@ -53,6 +55,30 @@ afterEach(() => {
   api.pasteImageFromClipboard.mockImplementation(async () => ({}))
   api.addCustomPreviewFromUrl.mockImplementation(async () => ({ url: 'https://x.test/saved.jpg' }))
   api.convertAndSaveBannerFromUrl.mockImplementation(async () => ({ url: 'https://x.test/banner.jpg' }))
+})
+
+it('uses the themed menu in Properties and reports image action failures in an Atlas dialog', async () => {
+  const bannerUrl = 'C:/Atlas/data/images/banner.webp'
+  api.runContextAction.mockResolvedValueOnce({ success: false, error: 'Image file unavailable' })
+  render(
+    <ContextMenuProvider>
+      <MediaTab {...baseProps} bannerUrl={bannerUrl} />
+    </ContextMenuProvider>,
+  )
+  const banner = screen.getByRole('img', { name: 'Banner' })
+  Object.defineProperty(banner, 'naturalWidth', { value: 600 })
+  Object.defineProperty(banner, 'complete', { value: true })
+
+  fireEvent.contextMenu(banner)
+  expect(screen.getByRole('menu')).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Show in Folder' }))
+  expect(api.runContextAction).toHaveBeenCalledWith({
+    action: 'imageContext',
+    operation: 'reveal',
+    src: 'atlas-media://local/' + encodeURIComponent(bannerUrl),
+  })
+  const alert = await screen.findByRole('dialog', { name: 'Image action failed' })
+  expect(alert.textContent).toContain('Image file unavailable')
 })
 
 describe('MediaTab upload sidebar', () => {

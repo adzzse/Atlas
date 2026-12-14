@@ -5,8 +5,8 @@ export function getContextImageSrc(image) {
   return image.currentSrc || image.src
 }
 
-// Both the native menu and the game card's themed menu use the same action
-// payloads. Keep the source on each item because cards can cycle preview art.
+// Keep the source on each action because the game card's preview can cycle
+// before the user selects an item.
 export function buildImageContextMenu(src) {
   const local = /^atlas-media:\/\/local\//i.test(src)
   const remote = /^https?:\/\//i.test(src)
@@ -16,13 +16,4 @@ export function buildImageContextMenu(src) {
     [local ? 'Copy File Path' : 'Copy Image URL', 'copyLocation'],
     local ? ['Show in Folder', 'reveal'] : ['Open Image in Browser', 'openInBrowser'],
   ].map(([label, operation]) => ({ label, data: { action: 'imageContext', operation, src } }))
-}
-
-// Detail views already have a native menu bridge in both Atlas windows.
-export function openImageContextMenu(event) {
-  const items = buildImageContextMenu(getContextImageSrc(event.currentTarget))
-  if (!items.length || !window.electronAPI?.showContextMenu) return
-  event.preventDefault()
-  event.stopPropagation()
-  window.electronAPI.showContextMenu(items).catch((error) => console.error('Image menu failed:', error))
 }

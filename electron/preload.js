@@ -605,7 +605,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("remove-game-from-collection", payload),
   reorderCollections: (orderedIds) =>
     ipcRenderer.invoke("reorder-collections", orderedIds),
-  // Fired when the "+ New Collection" entry in a native context menu is
+  // Fired when the "+ New Collection" entry in the game menu is
   // chosen: the main process can't prompt for a name, so the renderer opens
   // its create dialog and adds the game once saved.
   onCollectionCreateRequested: (callback) => {
@@ -618,9 +618,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("collection-rename-requested", handler);
     return () => ipcRenderer.removeListener("collection-rename-requested", handler);
   },
-  // "Rate this game" chosen in a native context menu; the renderer owns the modal.
-  // Runs one context-menu action. Used by the custom React menu; the payload is
-  // the same `data` object the native menu templates carry.
+  // "Rate this game" chosen in the game menu; the renderer owns the modal.
+  // Dispatches the selected menu action with the shared main-process safeguards.
   runContextAction: (data) => ipcRenderer.invoke("run-context-action", data),
   onRateTitleRequested: (callback) => {
     const handler = (event, payload) => callback(payload);
@@ -697,8 +696,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
       ipcRenderer.removeAllListeners(channel);
     }
   },
-  showContextMenu: (template) =>
-    ipcRenderer.invoke("show-context-menu", template),
   requestGameData: () => ipcRenderer.invoke("request-game-data"),
   openDirectory: (path) => {
     console.log("Invoking openDirectory for path:", path);

@@ -8,7 +8,7 @@ import {
 import { canEditTags as canEditTagsFor } from '../../utils/tagEditing.js'
 import { useTagState } from '../../hooks/useTagState.js'
 import HeroBanner from './page/HeroBanner.jsx'
-import { openImageContextMenu } from '../../utils/imageContextMenu.js'
+import { useImageContextMenu } from '../../hooks/useImageContextMenu.js'
 import ActionBar from './page/ActionBar.jsx'
 import InfoPanel from './page/InfoPanel.jsx'
 import PreviewLightbox from './page/PreviewLightbox.jsx'
@@ -169,6 +169,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   // Preview image URLs that failed to load; excluded from the grid so we never
   // render a broken "unavailable" tile. If everything fails, the section shows
   // the "No previews available" note instead.
+  const openImageContextMenu = useImageContextMenu()
   const [failedPreviews, setFailedPreviews] = useState(() => new Set())
   const [isWishlisted, setIsWishlisted] = useState(game?.isWishlisted === true)
   const [wishlistBusy, setWishlistBusy] = useState(false)

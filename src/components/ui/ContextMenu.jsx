@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-// Custom context menu, replacing Electron's native one for game rows.
+// Themed menu shared by game cards, artwork, and collections.
 //
 // Native menus are drawn by the OS and cannot be styled at all — no accent
 // colour on Play, no theme awareness. They also ignore a click on any item that
@@ -21,7 +21,7 @@ import { createPortal } from 'react-dom'
 //
 // Item shape:
 //   { label, icon?, variant?: 'play', data?, submenu?, disabled?, danger?, hint? }
-//   { type: 'separator' }
+//   { type: 'separator' } or { type: 'checkbox', label, checked, data }
 
 const MENU_MIN_WIDTH = 200
 const EDGE_PADDING = 8
@@ -55,7 +55,7 @@ export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, o
 
   // onClose read through a ref so it is NOT an effect dependency.
   //
-  // The call site passes `onClose={() => setGameMenu(null)}` - a new function on
+  // The host can pass a new onClose function on
   // every parent render - and the listener effect below both listed onClose in
   // its dependencies and reset the open submenu path in its body. So anything
   // that re-rendered App closed the open submenu, wherever the cursor was. The
@@ -92,7 +92,7 @@ export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, o
   // path would otherwise persist.
   useEffect(() => {
     if (open) setOpenPath([])
-  }, [open])
+  }, [open, x, y, items])
 
   useEffect(() => {
     if (!open) return undefined
@@ -100,7 +100,22 @@ export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, o
       if (event.key === 'Escape') {
         event.preventDefault()
         close()
+        return
       }
+      // Arrow keys belong to the menu while it covers a preview. Vertical
+      // navigation stays within the active panel, including a portaled submenu.
+      if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
+      event.preventDefault()
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+      const focused = document.activeElement
+      const panel = focused?.closest('[role="menu"]')
+      const active = panelsRef.current.has(panel) ? panel : rootRef.current
+      if (!active) return
+      const buttons = [...active.querySelectorAll('button:enabled')]
+      const index = buttons.indexOf(focused)
+      const step = event.key === 'ArrowDown' ? 1 : -1
+      const next = index < 0 ? (step === 1 ? 0 : -1) : (index + step + buttons.length) % buttons.length
+      buttons.at(next)?.focus()
     }
     // `capture` so the menu closes before an underlying element handles the
     // click; without it a right-click elsewhere reopens before this closes.
@@ -111,12 +126,13 @@ export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, o
       }
       close()
     }
-    window.addEventListener('keydown', onKey)
+    // Capture lets the lightbox and detail page see that Escape was consumed.
+    window.addEventListener('keydown', onKey, true)
     window.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('blur', close)
     window.addEventListener('resize', close)
     return () => {
-      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('blur', close)
       window.removeEventListener('resize', close)
@@ -140,6 +156,7 @@ export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, o
     }
     const hasSubmenu = Array.isArray(item.submenu) && item.submenu.length > 0
     const isPlay = item.variant === 'play'
+    const isCheckbox = item.type === 'checkbox'
     const submenuKey = `${depth}-${index}`
     const showSubmenu = hasSubmenu && openPath[depth] === submenuKey
 
@@ -161,6 +178,8 @@ export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, o
         <button
           type="button"
           disabled={item.disabled}
+          role={isCheckbox ? 'menuitemcheckbox' : undefined}
+          aria-checked={isCheckbox ? Boolean(item.checked) : undefined}
           // A parent with a submenu is still clickable — that is the point of
           // not using a native menu. Clicking Play launches; hovering reveals
           // the other versions.
@@ -171,9 +190,15 @@ export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, o
           className={`flex w-full items-center gap-2.5 px-3 text-left text-sm transition-colors disabled:opacity-40 ${
             isPlay
               ? 'mb-1 rounded-sm bg-[#2e7d32] py-2 font-bold uppercase tracking-wide text-white hover:bg-[#388e3c]'
-              : `py-1.5 ${item.danger ? 'text-danger hover:bg-danger/15' : 'text-text hover:bg-selected'}`
+              : `py-1.5 focus-visible:bg-selected ${item.danger ? 'text-danger hover:bg-danger/15' : 'text-text hover:bg-selected'}`
           }`}
         >
+          {isCheckbox && (
+            <i
+              className={`w-3.5 shrink-0 text-center text-muted fas ${item.checked ? 'fa-square-check' : 'fa-square'}`}
+              aria-hidden="true"
+            />
+          )}
           {item.icon && (
             <i
               className={`${iconClassName(item.icon)} w-3.5 shrink-0 text-center ${isPlay ? '' : 'text-muted'}`}

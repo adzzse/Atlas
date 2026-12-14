@@ -1,5 +1,5 @@
 import { Component, useState, useEffect, useRef, useCallback, useMemo } from 'react'
-import ContextMenu from './components/ui/ContextMenu.jsx'
+import { useOpenContextMenu } from './components/ui/ContextMenuProvider.jsx'
 import { buildGameContextMenu } from './components/library/gameContextMenu.js'
 import { AutoSizer, Grid } from 'react-virtualized'
 import Sidebar from './components/ui/Sidebar.jsx'
@@ -394,9 +394,7 @@ const App = () => {
   // Set when "Rate Game" is chosen from a context menu. The modal itself lives on
   // the detail page, so the grid has to navigate there and hand off a request.
   const [pendingRatingRecordId, setPendingRatingRecordId] = useState(null)
-  // Custom context menu state. Replaces the native menu for game rows so Play can
-  // be styled and can both launch and list versions from one row.
-  const [gameMenu, setGameMenu] = useState(null)
+  const openMenu = useOpenContextMenu()
   // Tile art comes back from the DB as record ids; resolve them against the
   // already-loaded library rather than refetching art per collection.
   const gamesByRecordId = useMemo(() => {
@@ -1008,25 +1006,14 @@ const App = () => {
     refreshCollections()
   }, [toast, activeFilters.collectionIds, clearCollectionFilter, refreshCollections])
 
-  // Right-clicking a tile on the collections screen. Rename and delete need a
-  // renderer dialog, so those entries round-trip back through
-  // collection-rename-requested / collection-delete-requested.
-  const handleCollectionContextMenu = useCallback((collection) => {
-    if (!collection) return
-    window.electronAPI.showContextMenu(buildCollectionContextMenu(collection))
-  }, [])
+  // Reuse the collection dispatch so the existing dialogs and library
+  // refresh still handle the result of each menu action.
+  const handleCollectionContextMenu = useCallback((collection, event) => {
+    openMenu?.(event, buildCollectionContextMenu(collection))
+  }, [openMenu])
 
-  // Grid cards can supply artwork while tree rows use the same game actions.
-  const openGameContextMenu = useCallback((game, event, imageSrc) => {
-    if (!game) return
-    const items = buildGameContextMenu({ game, collections, collectionIdsByRecord, imageSrc })
-    if (items.length === 0) return
-    setGameMenu({ x: event?.clientX ?? 0, y: event?.clientY ?? 0, items })
-  }, [collections, collectionIdsByRecord])
-
-  // Routed through the main process so the custom menu and the remaining native
-  // menus share handleContextAction — confirmations and delete safeguards
-  // included.
+  // Keep optimistic updates here, then let the main process handle actions
+  // that also need to work from the keyboard shortcuts.
   const runGameContextAction = useCallback((data) => {
     if (data.action === 'toggleWishlist') {
       // Optimistic UI: flip the identity key and detail-panel flag before the
@@ -1051,12 +1038,6 @@ const App = () => {
         return { ...prev, isWishlisted: !prev.isWishlisted }
       })
     }
-    if (data.action === 'imageContext') {
-      window.electronAPI.runContextAction?.(data).then((result) => {
-        if (result?.success === false) toast.error('Image action failed', { message: result.error })
-      })
-      return
-    }
     if (data.action === 'blacklistGame') {
       // The success path needs nothing here: the main process broadcasts
       // blacklist-updated and handleBlacklistUpdated refetches Browse. Only a
@@ -1069,8 +1050,15 @@ const App = () => {
       })
       return
     }
-    window.electronAPI.runContextAction?.(data)
+    return window.electronAPI.runContextAction?.(data)
   }, [toast])
+
+  // Grid cards can supply artwork while tree rows use the same game actions.
+  const openGameContextMenu = useCallback((game, event, imageSrc) => {
+    if (!game) return
+    const items = buildGameContextMenu({ game, collections, collectionIdsByRecord, imageSrc })
+    openMenu?.(event, items, runGameContextAction)
+  }, [openMenu, collections, collectionIdsByRecord, runGameContextAction])
 
   // Opens the rating modal for a title chosen from a context menu in the grid or
   // tree. Real dependencies, so it sees the current games list rather than the
@@ -2071,7 +2059,7 @@ const App = () => {
       .then((status) => { if (status?.status && status.status !== 'idle') handleUpdateStatus(status) })
       .catch((error) => console.error('Failed to load app update state:', error))
 
-    // "+ New Collection" / Rename / Delete chosen in a native context menu.
+    // "+ New Collection" / Rename / Delete chosen from a context menu.
     // The main process can't prompt, so it asks this window to drive the UI.
     const removeCollectionCreateListener = window.electronAPI.onCollectionCreateRequested?.((payload) => {
       setCollectionModalError('')
@@ -3011,15 +2999,6 @@ const App = () => {
         error={collectionModalError}
         onSubmit={submitCollectionModal}
         onCancel={closeCollectionModal}
-      />
-
-      <ContextMenu
-        open={Boolean(gameMenu)}
-        x={gameMenu?.x || 0}
-        y={gameMenu?.y || 0}
-        items={gameMenu?.items || []}
-        onClose={() => setGameMenu(null)}
-        onAction={runGameContextAction}
       />
 
       <BulkTagModal

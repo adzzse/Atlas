@@ -1,6 +1,6 @@
 'use strict'
 
-const { ipcMain, BrowserWindow, dialog, shell, app, Menu, desktopCapturer, screen } = require('electron')
+const { ipcMain, BrowserWindow, dialog, shell, app, desktopCapturer, screen } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const { spawn } = require('child_process')
@@ -257,8 +257,7 @@ async function handleContextAction(data, sender, ctx) {
       return result;
     }
     case "collectionRenameRequested": {
-      // Same reason as newCollectionWithGame: native menus can't prompt, so the
-      // renderer owns the dialog.
+      // Keep prompts in the originating window alongside its collection state.
       sender?.send("collection-rename-requested", {
         collectionId: data.collectionId,
         name: data.name,
@@ -339,43 +338,14 @@ async function handleContextAction(data, sender, ctx) {
       break;
     }
     case "newCollectionWithGame": {
-      // The name has to come from the renderer (native menus can't prompt), so
-      // this just asks the window that opened the menu to show its create
-      // dialog, pre-seeded with the game to add on save.
+      // Pre-seed the originating window's create dialog with the game to add
+      // when the user saves the collection.
       sender?.send("collection-create-requested", { recordId: data.recordId });
       break;
     }
     default:
       console.error(`Unknown action: ${data.action}`);
   }
-}
-
-function processTemplate(items, sender, ctx) {
-  return items.map((item) => {
-    const newItem = { ...item };
-    if (newItem.submenu) {
-      newItem.submenu = processTemplate(newItem.submenu, sender, ctx);
-    }
-    if (newItem.data) {
-      // Tie the payload to this popup so dismissing menus does not retain
-      // every unselected action and its image source for the life of Atlas.
-      const data = newItem.data;
-      newItem.click = () => {
-        handleContextAction(data, sender, ctx).catch((err) => {
-          console.error("Context action failed:", err);
-          if (data.action !== 'imageContext' || sender.isDestroyed()) return;
-          const window = BrowserWindow.fromWebContents(sender);
-          if (window && !window.isDestroyed()) {
-            dialog.showMessageBox(window, {
-              type: 'error', message: 'Image action failed', detail: err.message,
-            }).catch(console.error);
-          }
-        });
-      };
-      delete newItem.data;
-    }
-    return newItem;
-  });
 }
 
 // ────────────────────────────────────────────────
@@ -436,10 +406,8 @@ module.exports = function registerWindowsHandlers(ctx) {
     return { success: true }
   })
 
-  // Entry point for the custom React context menu. It reuses handleContextAction
-  // rather than reimplementing a dozen actions in the renderer, so the native
-  // menu path and the custom one cannot drift — confirmations, elevation
-  // prompts and delete safeguards all still live in one place.
+  // The themed menu stays in the renderer while confirmations, elevation and
+  // file operations keep their existing main-process safeguards.
   ipcMain.handle('run-context-action', async (event, data) => {
     try {
       // Actions that report an outcome return one; the rest return undefined and
@@ -635,18 +603,6 @@ module.exports = function registerWindowsHandlers(ctx) {
 
   ipcMain.handle('open-importer', async (event, source = 'atlas') => {
     createImporterWindow(source)
-  })
-
-  // Properties and the lightbox can open this from either Atlas window.
-  ipcMain.handle('show-context-menu', (event, template) => {
-    const senderWindow = BrowserWindow.fromWebContents(event.sender)
-    if (!senderWindow) {
-      console.error('No sender window found for context menu')
-      return
-    }
-    const processedTemplate = processTemplate(template, event.sender, ctx)
-    const menu = Menu.buildFromTemplate(processedTemplate)
-    menu.popup({ window: senderWindow })
   })
 
   ipcMain.handle('open-external-url', async (event, url) => {

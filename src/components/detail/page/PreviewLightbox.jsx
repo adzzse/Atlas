@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import SafeImage from '../../ui/SafeImage.jsx'
 import DashVideo from './DashVideo.jsx'
 import { toMediaSrc } from '../../../utils/mediaSrc.js'
-import { openImageContextMenu } from '../../../utils/imageContextMenu.js'
+import { useImageContextMenu } from '../../../hooks/useImageContextMenu.js'
 
 // Navigation buttons scale with the viewport so they stay comfortably sized
 // on high-resolution displays (past 1080p) while keeping a sane minimum.
@@ -37,6 +37,7 @@ function fitSize(natural, vp) {
 }
 
 export default function PreviewLightbox({ previews, lightboxIndex, onClose, onPrev, onNext }) {
+  const openImageContextMenu = useImageContextMenu()
   const vp = useViewport()
   const [natural, setNatural] = useState(null)
   const [windowVisible, setWindowVisible] = useState(true)
@@ -61,6 +62,7 @@ export default function PreviewLightbox({ previews, lightboxIndex, onClose, onPr
   useEffect(() => {
     if (lightboxIndex === null) return
     const onKey = (e) => {
+      if (e.defaultPrevented) return
       if (e.key === 'Escape') navRef.current.onClose()
       else if (e.key === 'ArrowLeft') navRef.current.onPrev()
       else if (e.key === 'ArrowRight') navRef.current.onNext()

@@ -3,6 +3,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import { render, screen, cleanup, fireEvent } from '@testing-library/react'
 
 import ContextMenu from '../src/components/ui/ContextMenu.jsx'
+import { buildCollectionContextMenu } from '../src/components/collections/collectionMenu.js'
 
 // The bug: an open submenu closed every time the import progress bar ticked,
 // wherever the cursor was. Nothing about progress touches the menu - the path was
@@ -143,4 +144,35 @@ describe('ContextMenu submenu stability', () => {
     fireEvent.pointerDown(screen.getByText('Favorites'))
     expect(onClose).not.toHaveBeenCalled()
   })
+})
+
+it('consumes Escape before the underlying page handles it', () => {
+  const underlyingClose = vi.fn()
+  const onKey = (event) => { if (!event.defaultPrevented) underlyingClose() }
+  window.addEventListener('keydown', onKey)
+  try {
+    const onClose = vi.fn()
+    render(<ContextMenu open items={menuItems} onClose={onClose} />)
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    expect(underlyingClose).not.toHaveBeenCalled()
+  } finally {
+    window.removeEventListener('keydown', onKey)
+  }
+})
+
+it('shows the collection visibility state and dispatches the checkbox action', () => {
+  const action = { action: 'setCollectionHiddenFromLibrary', collectionId: 4, hideFromLibrary: false }
+  const onAction = vi.fn()
+  const items = buildCollectionContextMenu({ id: 4, name: 'RPG', hideFromLibrary: true })
+  render(<ContextMenu open items={items} onAction={onAction} />)
+
+  const checkbox = screen.getByRole('menuitemcheckbox', { name: 'Hide Games from Main Library' })
+  expect(checkbox.getAttribute('aria-checked')).toBe('true')
+  fireEvent.keyDown(document.body, { key: 'ArrowDown' })
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Edit Collection' }))
+  fireEvent.keyDown(document.activeElement, { key: 'ArrowDown' })
+  expect(document.activeElement).toBe(checkbox)
+  fireEvent.click(checkbox)
+  expect(onAction).toHaveBeenCalledWith(action)
 })

@@ -1,8 +1,9 @@
 import useImageFallback from '../../../hooks/useImageFallback.js'
 import SafeImage from '../../ui/SafeImage.jsx'
-import { openImageContextMenu } from '../../../utils/imageContextMenu.js'
+import { useImageContextMenu } from '../../../hooks/useImageContextMenu.js'
 
 export default function HeroBanner({ game, heroOverride = null, logoOverride = null, bannerRef, bannerDimsRef, bannerMask, onLoad, onBack, showBack = true }) {
+  const openImageContextMenu = useImageContextMenu()
   const isCatalogEntry = game.isCatalogEntry === true
   // When the hero is Steam key-art, zoom it slightly so it fills the frame the
   // way Steam presents library_hero (which has built-in padding).

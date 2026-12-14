@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import SafeImage from '../../ui/SafeImage.jsx'
-import { openImageContextMenu } from '../../../utils/imageContextMenu.js'
+import { useImageContextMenu } from '../../../hooks/useImageContextMenu.js'
 import SourceIcon from '../../ui/SourceIcon.jsx'
 import { SHOW_LOCATION_BADGES } from '../../../assets/icons/sourceIcons'
 import PreviewLightbox from '../page/PreviewLightbox.jsx'
@@ -27,6 +27,7 @@ export default function MediaTab({
   onSaveSortOrder, onResetSortOrder,
   onMediaChanged,
 }) {
+  const openImageContextMenu = useImageContextMenu()
   const [lightboxIndex, setLightboxIndex] = useState(null)
   const [previewOrder, setPreviewOrder] = useState(validPreviewUrls || [])
   const [dragIndex, setDragIndex] = useState(null)

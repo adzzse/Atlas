@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
+import { ContextMenuProvider } from '../src/components/ui/ContextMenuProvider.jsx'
 import PreviewLightbox from '../src/components/detail/page/PreviewLightbox.jsx'
 import { buildGameContextMenu } from '../src/components/library/gameContextMenu.js'
 
@@ -9,24 +10,41 @@ afterEach(() => {
   delete window.electronAPI
 })
 
-test('the lightbox opens actions for the loaded preview and preserves its click handlers', () => {
-  const showContextMenu = vi.fn().mockResolvedValue(undefined)
-  window.electronAPI = { showContextMenu }
+
+// The lightbox stays open while the app menu owns Escape and arrow keys.
+test('the lightbox opens the themed menu for a loaded preview and dispatches the chosen image action', () => {
+  const runContextAction = vi.fn().mockResolvedValue({ success: true })
+  window.electronAPI = { runContextAction }
   const onClose = vi.fn()
+  const onNext = vi.fn()
   const url = 'https://example.com/art.png?size=large'
-  render(<PreviewLightbox previews={[url]} lightboxIndex={0} onClose={onClose} />)
+  render(
+    <ContextMenuProvider>
+      <PreviewLightbox previews={[url, url + '&other=1']} lightboxIndex={0} onClose={onClose} onNext={onNext} />
+    </ContextMenuProvider>,
+  )
 
   const image = screen.getByRole('img', { name: 'Preview 1' })
   fireEvent.contextMenu(image)
-  expect(showContextMenu).not.toHaveBeenCalled()
+  expect(screen.queryByRole('menu')).toBeNull()
 
   Object.defineProperty(image, 'naturalWidth', { value: 600 })
   Object.defineProperty(image, 'complete', { value: true })
   fireEvent.contextMenu(image)
-  expect(showContextMenu.mock.calls[0]?.[0].map(({ label }) => label)).toEqual([
+  expect(within(screen.getByRole('menu')).getAllByRole('button').map((item) => item.textContent)).toEqual([
     'Copy Image', 'Copy Image URL', 'Open Image in Browser',
   ])
-  expect(showContextMenu.mock.calls[0][0][0].data.src).toBe(url)
+
+  fireEvent.keyDown(image, { key: 'ArrowRight' })
+  expect(onNext).not.toHaveBeenCalled()
+  fireEvent.keyDown(image, { key: 'Escape' })
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(onClose).not.toHaveBeenCalled()
+
+  fireEvent.contextMenu(image)
+  fireEvent.click(screen.getByRole('button', { name: 'Copy Image URL' }))
+  expect(runContextAction).toHaveBeenCalledWith({ action: 'imageContext', operation: 'copyLocation', src: url })
+  expect(screen.queryByRole('menu')).toBeNull()
 
   fireEvent.click(image)
   expect(onClose).not.toHaveBeenCalled()

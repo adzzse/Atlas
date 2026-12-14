@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import App, { AppErrorBoundary } from '../App.jsx'
 import { ThemeProvider } from '../theme/ThemeProvider.jsx'
 import { BannerTemplateProvider } from '../theme/BannerTemplateProvider.jsx'
+import { ContextMenuProvider } from '../components/ui/ContextMenuProvider.jsx'
 import { ToastProvider } from '../components/ui/toast/ToastContext.jsx'
 import { applyThemeOnLoad } from '../theme/applyTheme.js'
 
@@ -17,7 +18,9 @@ root.render(
     <BannerTemplateProvider>
       <ToastProvider>
         <AppErrorBoundary>
-          <App />
+          <ContextMenuProvider>
+            <App />
+          </ContextMenuProvider>
         </AppErrorBoundary>
       </ToastProvider>
     </BannerTemplateProvider>

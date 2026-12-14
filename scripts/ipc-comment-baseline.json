@@ -144,7 +144,6 @@
   "electron/ipc/windows.js::report-update-progress",
   "electron/ipc/windows.js::select-directory",
   "electron/ipc/windows.js::select-file",
-  "electron/ipc/windows.js::show-context-menu",
   "electron/main.js::get-data-location-status",
   "electron/main.js::repair-data-permissions"
 ]
