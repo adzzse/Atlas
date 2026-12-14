@@ -3,6 +3,8 @@ import SafeImage from '../../ui/SafeImage.jsx'
 import DashVideo from './DashVideo.jsx'
 import { toMediaSrc } from '../../../utils/mediaSrc.js'
 import { useImageContextMenu } from '../../../hooks/useImageContextMenu.js'
+import { MOUSE_BACK_EVENT } from '../../../hooks/useMouseShortcuts.js'
+import { useContextMenu } from '../../ui/ContextMenuProvider.jsx'
 
 // Navigation buttons scale with the viewport so they stay comfortably sized
 // on high-resolution displays (past 1080p) while keeping a sane minimum.
@@ -38,11 +40,13 @@ function fitSize(natural, vp) {
 
 export default function PreviewLightbox({ previews, lightboxIndex, onClose, onPrev, onNext }) {
   const openImageContextMenu = useImageContextMenu()
+  const { closeMenu } = useContextMenu()
   const vp = useViewport()
   const [natural, setNatural] = useState(null)
   const [windowVisible, setWindowVisible] = useState(true)
   const [interruptedEmbed, setInterruptedEmbed] = useState(null)
   const raw = lightboxIndex === null ? null : previews[lightboxIndex]
+  const isOpen = Boolean(raw)
   // previews may be plain URL strings OR enriched objects ({ url, ... }).
   const current = raw && typeof raw === 'string' ? raw : (raw?.url || raw)
   const key = lightboxIndex === null ? null : current
@@ -56,22 +60,47 @@ export default function PreviewLightbox({ previews, lightboxIndex, onClose, onPr
     setWindowVisible(visible)
   }), [key])
 
-  // Migrate the navigation callbacks from GameDetails to here to control all lightbox navigation
+  // Keep the current callbacks without resubscribing on every image change.
   const navRef = useRef({ onClose, onPrev, onNext })
   navRef.current = { onClose, onPrev, onNext }
   useEffect(() => {
-    if (lightboxIndex === null) return
+    if (!isOpen) return
+    // Document events run after the menu's capture handlers and before the
+    // app's window shortcuts, so bare A and D only browse this viewer.
     const onKey = (e) => {
       if (e.defaultPrevented) return
-      if (e.key === 'Escape') navRef.current.onClose()
-      else if (e.key === 'ArrowLeft') navRef.current.onPrev()
-      else if (e.key === 'ArrowRight') navRef.current.onNext()
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        navRef.current.onClose()
+        return
+      }
+      if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.isComposing ||
+          e.target?.isContentEditable || e.target?.matches?.('input, textarea, select')) return
+      const key = e.key.toLowerCase()
+      const previous = key === 'arrowleft' || key === 'a'
+      const next = key === 'arrowright' || key === 'd'
+      if (!previous && !next) return
+      e.preventDefault()
+      if (document.querySelector('[role="menu"]')) return
+      if (previous) navRef.current.onPrev?.()
+      else navRef.current.onNext?.()
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [lightboxIndex, previews.length])
+    // Consuming Back here keeps the current page in history and dismisses any
+    // menu that still points at the outgoing media.
+    const onMouseBack = (event) => {
+      event.preventDefault()
+      closeMenu?.()
+      navRef.current.onClose()
+    }
+    document.addEventListener('keydown', onKey)
+    window.addEventListener(MOUSE_BACK_EVENT, onMouseBack)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener(MOUSE_BACK_EVENT, onMouseBack)
+    }
+  }, [isOpen, closeMenu])
 
-  if (lightboxIndex === null || !previews[lightboxIndex]) return null
+  if (!isOpen) return null
 
   const isVideo = /\.(mp4|webm|m4v|mpd)(\?|#|$)/i.test(String(current || ''))
   // GOG trailers are stored as YouTube embed URLs (no file extension); play them
@@ -114,7 +143,7 @@ export default function PreviewLightbox({ previews, lightboxIndex, onClose, onPr
         <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-muted)' }}>{lightboxIndex + 1} / {previews.length}</span>
         <button
           onClick={onClose}
-          title="Close (Esc)"
+          title="Close (Esc or Mouse Back)"
           style={{ width: 34, height: 34, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 2, color: 'var(--color-text)', cursor: 'pointer', transition: 'background 0.15s' }}
           onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.14)' }}
           onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.06)' }}
@@ -127,7 +156,7 @@ export default function PreviewLightbox({ previews, lightboxIndex, onClose, onPr
       {previews.length > 1 && (
         <button
           onClick={(e) => { e.stopPropagation(); onPrev() }}
-          title="Previous (←)"
+          title="Previous (← or A)"
           style={{ position: 'absolute', left: NAV_EDGE_OFFSET, top: '50%', transform: 'translateY(-50%)', width: NAV_BTN_SIZE, height: NAV_BTN_SIZE, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 2, color: 'var(--color-text)', cursor: 'pointer', transition: 'background 0.15s' }}
           onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.14)' }}
           onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.06)' }}
@@ -177,7 +206,7 @@ export default function PreviewLightbox({ previews, lightboxIndex, onClose, onPr
       {previews.length > 1 && (
         <button
           onClick={(e) => { e.stopPropagation(); onNext() }}
-          title="Next (→)"
+          title="Next (→ or D)"
           style={{ position: 'absolute', right: NAV_EDGE_OFFSET, top: '50%', transform: 'translateY(-50%)', width: NAV_BTN_SIZE, height: NAV_BTN_SIZE, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 2, color: 'var(--color-text)', cursor: 'pointer', transition: 'background 0.15s' }}
           onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.14)' }}
           onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.06)' }}

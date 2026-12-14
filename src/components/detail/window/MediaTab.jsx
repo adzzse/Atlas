@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import SafeImage from '../../ui/SafeImage.jsx'
 import { useImageContextMenu } from '../../../hooks/useImageContextMenu.js'
+import { useMouseShortcuts } from '../../../hooks/useMouseShortcuts.js'
 import SourceIcon from '../../ui/SourceIcon.jsx'
 import { SHOW_LOCATION_BADGES } from '../../../assets/icons/sourceIcons'
 import PreviewLightbox from '../page/PreviewLightbox.jsx'
@@ -28,6 +29,8 @@ export default function MediaTab({
   onMediaChanged,
 }) {
   const openImageContextMenu = useImageContextMenu()
+  // Properties has no page history, but its viewer still owns the Back button.
+  useMouseShortcuts()
   const [lightboxIndex, setLightboxIndex] = useState(null)
   const [previewOrder, setPreviewOrder] = useState(validPreviewUrls || [])
   const [dragIndex, setDragIndex] = useState(null)

@@ -1,11 +1,20 @@
 import { useEffect } from 'react'
 import { comboFromMouseEvent } from '../lib/keyboardShortcuts.js'
 
-// Windows delivers some side buttons only to Electron. Use the same bindings
-// and modal guard for those commands and the DOM events on other platforms.
-export function useMouseShortcuts(shortcutIndex, runShortcut) {
+export const MOUSE_BACK_EVENT = 'atlas-mouse-back'
+const EMPTY_SHORTCUT_INDEX = {}
+
+// Windows delivers some side buttons only to Electron. Route both native and
+// DOM input through the viewer first, then through the window's bindings.
+export function useMouseShortcuts(shortcutIndex = EMPTY_SHORTCUT_INDEX, runShortcut) {
   useEffect(() => {
     const dispatch = (combo, event) => {
+      // The physical Back button can dismiss a viewer without touching page
+      // history or consulting the configurable bindings behind that overlay.
+      if (combo === 'Mouse3' && !window.dispatchEvent(new Event(MOUSE_BACK_EVENT, { cancelable: true }))) {
+        event?.preventDefault()
+        return
+      }
       const actionId = shortcutIndex[combo]
       if (!actionId) return
       event?.preventDefault()

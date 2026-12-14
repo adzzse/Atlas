@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach, beforeAll, afterAll, vi } from 'vitest'
-import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, waitFor, act, within } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import MediaTab from '../src/components/detail/window/MediaTab.jsx'
 import { ContextMenuProvider } from '../src/components/ui/ContextMenuProvider.jsx'
@@ -31,6 +31,7 @@ const defaultBindings = () => ({
 })
 
 const api = {
+  onNavigateHistory: vi.fn(() => noop),
   runContextAction: vi.fn(async () => ({ success: true })),
   onCustomMediaProgress: noop,
   removeCustomMediaProgressListener: noop,
@@ -79,6 +80,28 @@ it('uses the themed menu in Properties and reports image action failures in an A
   })
   const alert = await screen.findByRole('dialog', { name: 'Image action failed' })
   expect(alert.textContent).toContain('Image file unavailable')
+})
+
+it('closes the Properties preview and its image menu on Mouse Back', () => {
+  render(
+    <ContextMenuProvider>
+      <MediaTab {...baseProps} validPreviewUrls={['https://example.com/preview.png']} />
+    </ContextMenuProvider>,
+  )
+  const galleryImage = screen.getByRole('img', { name: 'Preview 1' })
+  fireEvent.click(galleryImage)
+  const viewer = screen.getByRole('dialog', { name: 'Media preview' })
+  const expandedImage = within(viewer).getByRole('img', { name: 'Preview 1' })
+  Object.defineProperty(expandedImage, 'naturalWidth', { value: 600 })
+  Object.defineProperty(expandedImage, 'complete', { value: true })
+  fireEvent.contextMenu(expandedImage)
+  expect(screen.getByRole('menu')).toBeTruthy()
+
+  const [navigate] = api.onNavigateHistory.mock.lastCall
+  act(() => navigate('back'))
+  expect(screen.queryByRole('dialog', { name: 'Media preview' })).toBeNull()
+  expect(screen.queryByRole('menu')).toBeNull()
+  expect(screen.getByRole('img', { name: 'Preview 1' })).toBe(galleryImage)
 })
 
 describe('MediaTab upload sidebar', () => {

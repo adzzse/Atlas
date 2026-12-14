@@ -1,5 +1,5 @@
 import { Component, useState, useEffect, useRef, useCallback, useMemo } from 'react'
-import { useOpenContextMenu } from './components/ui/ContextMenuProvider.jsx'
+import { useContextMenu } from './components/ui/ContextMenuProvider.jsx'
 import { buildGameContextMenu } from './components/library/gameContextMenu.js'
 import { AutoSizer, Grid } from 'react-virtualized'
 import Sidebar from './components/ui/Sidebar.jsx'
@@ -394,7 +394,7 @@ const App = () => {
   // Set when "Rate Game" is chosen from a context menu. The modal itself lives on
   // the detail page, so the grid has to navigate there and hand off a request.
   const [pendingRatingRecordId, setPendingRatingRecordId] = useState(null)
-  const openMenu = useOpenContextMenu()
+  const { openMenu } = useContextMenu()
   // Tile art comes back from the DB as record ids; resolve them against the
   // already-loaded library rather than refetching art per collection.
   const gamesByRecordId = useMemo(() => {

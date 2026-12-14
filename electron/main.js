@@ -144,6 +144,7 @@ const { RESOLVER_PARTITION } = require('./downloads/maskedResolver')
 // IPC domain modules
 const { registerGamesHandlers, broadcastGameDeleted } = require('./ipc/games')
 const registerWindowsHandlers = require('./ipc/windows')
+const registerMouseNavigation = require('./mouseNavigation')
 const { IMAGE_COPY_ACCEPT } = require('./imageContextActions')
 const registerSettingsHandlers = require('./ipc/settings')
 const registerUpdaterHandlers = require('./ipc/updater')
@@ -1668,17 +1669,7 @@ function createWindow() {
   }
   mainWindow.on('maximize', () => mainWindow.webContents.send('window-state-changed', 'maximized'))
   mainWindow.on('unmaximize', () => mainWindow.webContents.send('window-state-changed', 'normal'))
-  // Chromium delivers side buttons over web content without emitting app-command.
-  mainWindow.webContents.on('before-mouse-event', (event, mouse) => {
-    if (mouse.button !== 'back' && mouse.button !== 'forward') return
-    event.preventDefault()
-    if (mouse.type === 'mouseUp') mainWindow.webContents.send('navigate-history', mouse.button)
-  })
-  // React owns view history; native mouse commands must not navigate/reload the renderer URL.
-  mainWindow.on('app-command', (event, command) => {
-    if (command === 'browser-backward') mainWindow.webContents.send('navigate-history', 'back')
-    else if (command === 'browser-forward') mainWindow.webContents.send('navigate-history', 'forward')
-  })
+  registerMouseNavigation(mainWindow)
   mainWindow.on('close', (e) => {
     if (isQuitting) return
     e.preventDefault()
@@ -1994,6 +1985,7 @@ function createGameDetailsWindow(recordId, tab) {
   }, { centerOnMain: true })
   const win = new BrowserWindow(windowState.options)
   registerWindowBoundsPersistence('gameDetails', win, windowState)
+  registerMouseNavigation(win)
   gameDetailsRecordMap.set(win.webContents.id, recordId)
   const tabQuery = tab ? `?tab=${encodeURIComponent(tab)}` : ''
   if (VITE_DEV_SERVER_URL) {

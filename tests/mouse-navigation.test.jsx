@@ -10,6 +10,7 @@ import { useMouseShortcuts } from '../src/hooks/useMouseShortcuts.js'
 import { useViewHistory } from '../src/hooks/useViewHistory.js'
 import { buildShortcutIndex, readBindings } from '../src/lib/keyboardShortcuts.js'
 import PreviewLightbox from '../src/components/detail/page/PreviewLightbox.jsx'
+import registerMouseNavigation from '../electron/mouseNavigation.js'
 
 afterEach(() => {
   cleanup()
@@ -137,40 +138,55 @@ describe('mouse navigation history', () => {
     expect(result.current.view.key).toBe('downloads')
   })
 
-  it('keeps the actual media lightbox open instead of leaving the detail page', () => {
+  it('closes the preview on native Back without stepping through previews or view history', () => {
     const { result, open, command } = setup()
     open({ key: 'game:1' })
-    const lightbox = render(<PreviewLightbox previews={['https://example.com/preview.png']} lightboxIndex={0} onClose={vi.fn()} />)
+    const onClose = vi.fn()
+    const onPrev = vi.fn()
+    const lightbox = render(
+      <PreviewLightbox previews={['a.png', 'b.png']} lightboxIndex={1} onClose={onClose} onPrev={onPrev} />,
+    )
+    command('forward')
+    expect(onClose).not.toHaveBeenCalled()
     command('back')
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(onPrev).not.toHaveBeenCalled()
     expect(result.current.view.key).toBe('game:1')
     lightbox.unmount()
     command('back')
     expect(result.current.view.key).toBe('library')
   })
+
+  it('gives the preview the DOM Back button even when it is assigned to another action', () => {
+    const { result, open } = setup({ Mouse3: 'navigateForward' })
+    open({ key: 'game:1' })
+    const onClose = vi.fn()
+    render(<PreviewLightbox previews={['a.png']} lightboxIndex={0} onClose={onClose} />)
+    const back = new MouseEvent('mousedown', { button: 3, cancelable: true })
+    act(() => window.dispatchEvent(back))
+    expect(back.defaultPrevented).toBe(true)
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(result.current.view.key).toBe('game:1')
+  })
 })
 
-// Test the actual window callback, including its command filter, without booting Atlas.
-it('forwards only native Back/Forward commands to the main renderer', () => {
-  const source = fs.readFileSync(path.join(__dirname, '../electron/main.js'), 'utf8')
-  const registration = source.match(/mainWindow\.on\('app-command',[\s\S]*?\n  \}\)/)
-  expect(registration).not.toBeNull()
-  const mainWindow = Object.assign(new EventEmitter(), { webContents: { send: vi.fn() } })
-  vm.runInNewContext(registration[0], { mainWindow })
+// Exercise the same callback installed in the main and Properties windows.
+it('forwards only native Back/Forward commands to the owning renderer', () => {
+  const webContents = Object.assign(new EventEmitter(), { send: vi.fn() })
+  const win = Object.assign(new EventEmitter(), { webContents })
+  registerMouseNavigation(win)
   for (const command of ['browser-backward', 'browser-forward', 'volume-up']) {
-    mainWindow.emit('app-command', {}, command)
+    win.emit('app-command', {}, command)
   }
-  expect(mainWindow.webContents.send.mock.calls).toEqual([
+  expect(webContents.send.mock.calls).toEqual([
     ['navigate-history', 'back'], ['navigate-history', 'forward'],
   ])
 })
 
 // Windows Chromium can deliver MB4/MB5 directly without emitting an app-command.
 it.each(['back', 'forward'])('handles the native %s mouse button exactly once on release', (button) => {
-  const source = fs.readFileSync(path.join(__dirname, '../electron/main.js'), 'utf8')
-  const registration = source.match(/mainWindow\.webContents\.on\('before-mouse-event',[\s\S]*?\n  \}\)/)
-  expect(registration).not.toBeNull()
   const webContents = Object.assign(new EventEmitter(), { send: vi.fn() })
-  vm.runInNewContext(registration[0], { mainWindow: { webContents } })
+  registerMouseNavigation(Object.assign(new EventEmitter(), { webContents }))
   for (const type of ['mouseDown', 'mouseUp']) {
     const event = { preventDefault: vi.fn() }
     webContents.emit('before-mouse-event', event, { type, button })

@@ -1,8 +1,8 @@
-import { createContext, useCallback, useContext, useState } from 'react'
+import { createContext, useCallback, useContext, useMemo, useState } from 'react'
 import ConfirmModal from './ConfirmModal.jsx'
 import ContextMenu from './ContextMenu.jsx'
 
-const ContextMenuContext = createContext(null)
+const ContextMenuContext = createContext({})
 
 // Each Atlas window owns one menu so a click can replace a menu across views
 // and every action uses the window's theme and existing IPC dispatch.
@@ -19,6 +19,11 @@ export function ContextMenuProvider({ children }) {
     setMenu({ x: event?.clientX ?? 0, y: event?.clientY ?? 0, items, onAction })
   }, [])
 
+  // Keyboard and pointer dismissal share this path so a viewer can clear
+  // its portaled menu before the image it belongs to is unmounted.
+  const closeMenu = useCallback(() => setMenu(null), [])
+  const menuControls = useMemo(() => ({ openMenu, closeMenu }), [openMenu, closeMenu])
+
   // The game menu can perform optimistic updates before dispatch. The image
   // and collection menus share the main-process routes directly.
   const runAction = async (data) => {
@@ -33,7 +38,7 @@ export function ContextMenuProvider({ children }) {
   }
 
   return (
-    <ContextMenuContext.Provider value={openMenu}>
+    <ContextMenuContext.Provider value={menuControls}>
       {children}
       {menu && (
         <ContextMenu
@@ -41,7 +46,7 @@ export function ContextMenuProvider({ children }) {
           x={menu.x}
           y={menu.y}
           items={menu.items}
-          onClose={() => setMenu(null)}
+          onClose={closeMenu}
           onAction={runAction}
         />
       )}
@@ -55,6 +60,6 @@ export function ContextMenuProvider({ children }) {
 }
 
 // Standalone detail components also render inside tests without a window host.
-export function useOpenContextMenu() {
+export function useContextMenu() {
   return useContext(ContextMenuContext)
 }
