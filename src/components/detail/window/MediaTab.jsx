@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import SafeImage from '../../ui/SafeImage.jsx'
+import { openImageContextMenu } from '../../../utils/imageContextMenu.js'
 import SourceIcon from '../../ui/SourceIcon.jsx'
 import { SHOW_LOCATION_BADGES } from '../../../assets/icons/sourceIcons'
 import PreviewLightbox from '../page/PreviewLightbox.jsx'
@@ -321,6 +322,7 @@ export default function MediaTab({
               alt="Banner"
               className="w-full flex-1 min-h-0 object-contain rounded"
               fallbackLabel="Banner unavailable"
+              onContextMenu={openImageContextMenu}
               onError={() => console.error('Failed to load banner:', bannerUrl)}
             />
             <div className="flex space-x-2 mt-2 shrink-0">
@@ -361,6 +363,7 @@ export default function MediaTab({
                       className="w-full aspect-video object-contain bg-primary rounded cursor-move"
                       style={{ opacity: dragIndex === index ? 0.5 : 1 }}
                       fallbackLabel="Preview unavailable"
+                      onContextMenu={openImageContextMenu}
                       draggable
                       onDragStart={(e) => handleDragStart(e, index)}
                       onDragOver={(e) => handleDragOver(e, index)}

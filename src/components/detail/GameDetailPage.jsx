@@ -8,6 +8,7 @@ import {
 import { canEditTags as canEditTagsFor } from '../../utils/tagEditing.js'
 import { useTagState } from '../../hooks/useTagState.js'
 import HeroBanner from './page/HeroBanner.jsx'
+import { openImageContextMenu } from '../../utils/imageContextMenu.js'
 import ActionBar from './page/ActionBar.jsx'
 import InfoPanel from './page/InfoPanel.jsx'
 import PreviewLightbox from './page/PreviewLightbox.jsx'
@@ -1747,6 +1748,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
                       >
                         <SafeImage
                           src={preview}
+                          onContextMenu={openImageContextMenu}
                           alt={`Preview ${index + 1}`}
                           fallbackMode="hidden"
                           onError={() => setFailedPreviews((prev) => {

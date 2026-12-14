@@ -144,6 +144,7 @@ const { RESOLVER_PARTITION } = require('./downloads/maskedResolver')
 // IPC domain modules
 const { registerGamesHandlers, broadcastGameDeleted } = require('./ipc/games')
 const registerWindowsHandlers = require('./ipc/windows')
+const { IMAGE_COPY_ACCEPT } = require('./imageContextActions')
 const registerSettingsHandlers = require('./ipc/settings')
 const registerUpdaterHandlers = require('./ipc/updater')
 const registerMediaHandlers = require('./ipc/media')
@@ -165,10 +166,8 @@ const accountStore = require('./accounts/accountStore')
 
 // ── Shared mutable state ────────────────────────────────────────────────────
 
-const contextMenuData = new Map()
 const gameDetailsRecordMap = new Map()
 
-let contextMenuId = 0
 let mainWindow
 let settingsWindow
 let importerWindow
@@ -322,7 +321,12 @@ function registerMediaAuthHeaders() {
     (details, callback) => {
       const headers = { ...details.requestHeaders }
       const resourceType = String(details.resourceType || '').toLowerCase()
-      if (['image', 'media', 'xhr', 'fetch'].includes(resourceType)) {
+      // Electron reports main-process session.fetch as "other". Match the
+      // image-only Accept value so copy uses the same forum headers as <img>.
+      const isCopyImage = resourceType === 'other' && Object.entries(headers).some(
+        ([name, value]) => name.toLowerCase() === 'accept' && value === IMAGE_COPY_ACCEPT,
+      )
+      if (isCopyImage || ['image', 'media', 'xhr', 'fetch'].includes(resourceType)) {
         let referer = 'https://lewdcorner.com/'
         try {
           referer =
@@ -2073,7 +2077,7 @@ function buildCtx() {
     readActiveBannerLayout: () => readActiveLayout(dataDir, appConfig),
     writeActiveBannerLayout: (layout) => writeActiveLayout(dataDir, layout),
     nsfwConfigured,
-    contextMenuData, contextMenuId, gameDetailsRecordMap,
+    gameDetailsRecordMap,
     activeImportSession, activeScanSession, activeLibraryValidation, isQuitting,
     // updater state
     autoUpdater, lastUpdateStatus, updateInfo, updateDownloaded, installAfterDownload,
@@ -2081,7 +2085,7 @@ function buildCtx() {
     get upstreamNightlyNotice() { return upstreamNightlyNotice },
     acknowledgeUpstreamNightly,
     // path helpers
-    getAssetBasePath, getMediaStorageMode, firstMediaPath,
+    getAssetBasePath, getMediaStorageMode, firstMediaPath, isLocalMediaAllowed,
     getMetadataSourceOrder,
     normalizeForPathCompare, isPathInside, removeEmptyParentDirectories,
     deletePathWithElevationFallback,
@@ -2677,10 +2681,6 @@ app.whenReady().then(async () => {
   Object.defineProperty(ctx, 'nsfwConfigured', {
     get: () => nsfwConfigured,
     set: (v) => { nsfwConfigured = v },
-  })
-  Object.defineProperty(ctx, 'contextMenuId', {
-    get: () => contextMenuId,
-    set: (v) => { contextMenuId = v },
   })
   Object.defineProperty(ctx, 'activeImportSession', {
     get: () => activeImportSession,

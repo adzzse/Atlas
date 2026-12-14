@@ -6,6 +6,7 @@ const fs = require('fs')
 const { spawn } = require('child_process')
 const { listInstalledBrowsers, resolveBrowserLaunch } = require('../utils/browserDetect')
 const { launchGame } = require('./games')
+const { handleImageContextAction } = require('../imageContextActions')
 
 
 const isAllowedExternalUrl = (value) =>
@@ -141,6 +142,14 @@ async function handleContextAction(data, sender, ctx) {
         console.error("Context openUrl failed:", err);
       }
       break;
+    case "imageContext":
+      return handleImageContextAction(data, sender, ctx, (url) =>
+        openExternalThroughBrowser(url, ctx.appConfig?.Interface?.browserId || 'default', {
+          resolve: (id, u) => resolveBrowserLaunch(id, u, {
+            customBrowserPaths: ctx.appConfig?.Interface?.customBrowserPaths || [],
+          }),
+        }),
+      );
     case "properties":
       console.log("Creating GameDetailsWindow for recordId:", data.recordId);
       ctx.createGameDetailsWindow(data.recordId);
@@ -348,16 +357,20 @@ function processTemplate(items, sender, ctx) {
       newItem.submenu = processTemplate(newItem.submenu, sender, ctx);
     }
     if (newItem.data) {
-      const id = ctx.contextMenuId++;
-      ctx.contextMenuData.set(id, newItem.data);
+      // Tie the payload to this popup so dismissing menus does not retain
+      // every unselected action and its image source for the life of Atlas.
+      const data = newItem.data;
       newItem.click = () => {
-        const data = ctx.contextMenuData.get(id);
-        // A native menu click has nowhere to return a result to, so the outcome
-        // is logged here rather than surfaced. Only the collection menus still
-        // come through this path; game menus use the React one.
-        Promise.resolve(handleContextAction(data, sender, ctx))
-          .catch((err) => console.error("Context action failed:", err));
-        ctx.contextMenuData.delete(id);
+        handleContextAction(data, sender, ctx).catch((err) => {
+          console.error("Context action failed:", err);
+          if (data.action !== 'imageContext' || sender.isDestroyed()) return;
+          const window = BrowserWindow.fromWebContents(sender);
+          if (window && !window.isDestroyed()) {
+            dialog.showMessageBox(window, {
+              type: 'error', message: 'Image action failed', detail: err.message,
+            }).catch(console.error);
+          }
+        });
       };
       delete newItem.data;
     }
@@ -370,7 +383,7 @@ function processTemplate(items, sender, ctx) {
 // ────────────────────────────────────────────────
 
 module.exports = function registerWindowsHandlers(ctx) {
-  const { mainWindow, settingsWindow, createImporterWindow, contextMenuData } = ctx
+  const { mainWindow, settingsWindow, createImporterWindow } = ctx
 
   const isMainWindowCloseRequest = (win, sender) => {
     if (!win) return false
@@ -624,6 +637,7 @@ module.exports = function registerWindowsHandlers(ctx) {
     createImporterWindow(source)
   })
 
+  // Properties and the lightbox can open this from either Atlas window.
   ipcMain.handle('show-context-menu', (event, template) => {
     const senderWindow = BrowserWindow.fromWebContents(event.sender)
     if (!senderWindow) {

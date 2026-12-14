@@ -1,5 +1,8 @@
-import { describe, test, expect, beforeEach, afterEach } from 'vitest'
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest'
 import Module from 'module'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
 
 // run-context-action reported {success:true} for everything, unconditionally.
 // The renderer then discarded it anyway (App.jsx fired and forgot), so a failed
@@ -20,9 +23,17 @@ let collectionBroadcastCount = 0
 let blacklistBroadcasts = []
 let blacklistResult
 let blacklistCalls = []
+const writeText = vi.fn()
+const writeImage = vi.fn()
+const showItemInFolder = vi.fn()
+const openExternal = vi.fn()
 
 beforeEach(() => {
   ipcHandlers.clear()
+  writeText.mockClear()
+  writeImage.mockClear()
+  showItemInFolder.mockClear()
+  openExternal.mockClear()
   launchCalls = []
   broadcastCalls = []
   toggleWishlistCalls = []
@@ -48,7 +59,9 @@ beforeEach(() => {
       fromWebContents: () => null,
     },
     dialog: { showMessageBox: async () => ({ response: 1 }) },
-    shell: { openPath: async () => '', openExternal: () => {} },
+    shell: { openPath: async () => '', openExternal, showItemInFolder },
+    clipboard: { writeText, writeImage },
+    nativeImage: { createFromBuffer: (bytes) => ({ bytes, isEmpty: () => false }) },
     app: { getVersion: () => '0.0.0' },
     Menu: { buildFromTemplate: () => ({ popup: () => {} }) },
     desktopCapturer: { getSources: async () => [] },
@@ -106,8 +119,6 @@ afterEach(() => {
 const register = (over = {}) => {
   const registerWindowsHandlers = require('../electron/ipc/windows.js')
   const ctx = {
-    contextMenuData: new Map(),
-    contextMenuId: 1,
     mainWindow: null,
     openGameFolderForVersion: async () => ({ success: true }),
     getTrustedVersion: async () => ({ version: 'v1.0', exec_path: '', game_path: '/g' }),
@@ -257,4 +268,63 @@ describe('run-context-action', () => {
     expect(result.error).toContain('db is gone')
     expect(blacklistBroadcasts).toEqual([])
   })
+})
+
+test('image location actions use the native path and reject paths outside the asset directory', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'atlas-art-'))
+  try {
+    const root = path.join(directory, 'assets')
+    await fs.mkdir(root)
+    const previewPath = path.join(root, 'preview with space.webp')
+    const outside = path.join(directory, 'other.webp')
+    await fs.writeFile(previewPath, 'image')
+    await fs.writeFile(outside, 'image')
+    const run = register({ getAssetBasePath: () => root, isLocalMediaAllowed: async () => true })
+    const src = 'atlas-media://local/' + encodeURIComponent(previewPath.replaceAll(path.sep, '/'))
+
+    expect(await run({}, { action: 'imageContext', operation: 'reveal', src })).toEqual({ success: true })
+    expect(showItemInFolder).toHaveBeenCalledWith(previewPath)
+    expect(await run({}, { action: 'imageContext', operation: 'copyLocation', src })).toEqual({ success: true })
+    expect(writeText).toHaveBeenCalledWith(previewPath)
+
+    const other = 'atlas-media://local/' + encodeURIComponent(outside.replaceAll(path.sep, '/'))
+    expect((await run({}, { action: 'imageContext', operation: 'reveal', src: other })).success).toBe(false)
+    expect(showItemInFolder).toHaveBeenCalledTimes(1)
+    const gated = register({ getAssetBasePath: () => root, isLocalMediaAllowed: async () => false })
+    expect((await gated({}, { action: 'imageContext', operation: 'reveal', src })).success).toBe(false)
+    expect(showItemInFolder).toHaveBeenCalledTimes(1)
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('Copy Image converts streamed WebP artwork into clipboard-ready PNG data', async () => {
+  const sharp = require('sharp')
+  const webp = await sharp({
+    create: { width: 2, height: 1, channels: 4, background: '#25a963' },
+  }).webp().toBuffer()
+  const fetch = vi.fn(async () => new Response(webp, { headers: { 'Content-Type': 'image/webp' } }))
+  const src = 'https://example.com/preview.webp'
+  const run = register()
+
+  expect(await run({ sender: { session: { fetch } } }, { action: 'imageContext', operation: 'copyImage', src }))
+    .toEqual({ success: true })
+  expect(fetch).toHaveBeenCalledWith(src, expect.objectContaining({
+    credentials: 'include', headers: { Accept: 'image/*' },
+  }))
+  expect(writeImage).toHaveBeenCalledOnce()
+  expect(await sharp(writeImage.mock.calls[0][0].bytes).metadata()).toMatchObject({ format: 'png', width: 2, height: 1 })
+})
+
+test('image URL actions copy and open the same web URL and refuse other schemes', async () => {
+  const run = register()
+  const src = 'https://example.com/art.png?size=large'
+  expect(await run({}, { action: 'imageContext', operation: 'copyLocation', src })).toEqual({ success: true })
+  expect(writeText).toHaveBeenCalledWith(src)
+  expect(await run({}, { action: 'imageContext', operation: 'openInBrowser', src })).toEqual({ success: true })
+  expect(openExternal).toHaveBeenCalledWith(src)
+
+  const fileUrl = 'file:///C:/Atlas/art.png'
+  expect((await run({}, { action: 'imageContext', operation: 'openInBrowser', src: fileUrl })).success).toBe(false)
+  expect(openExternal).toHaveBeenCalledTimes(1)
 })

@@ -1,6 +1,7 @@
 import React from 'react'
 import useImageFallback from '../../hooks/useImageFallback.js'
 import { getGameTitle } from '../../utils/gameDisplay.js'
+import { getContextImageSrc } from '../../utils/imageContextMenu.js'
 import BannerLayoutRenderer from './bannerLayout/BannerLayoutRenderer.jsx'
 import { useBannerTemplate } from '../../theme/BannerTemplateProvider.jsx'
 
@@ -21,20 +22,24 @@ const GameBanner = ({ game, onSelect, onContextMenu, onOpenUpdate = null }) => {
       : { ...game, banner_url: resolvedBannerUrl }
   const displayTitle = getGameTitle(resolvedGame)
 
-  // The menu itself is built and rendered by App.jsx (see gameContextMenu.js), so
-  // the grid and the library tree present exactly the same menu. This used to
-  // assemble a native Electron template here, which could not be styled and
-  // ignored clicks on any row that had a submenu.
+  // Legacy templates have one image, while layouts mark the foreground
+  // explicitly so the blur layer cannot be mistaken for the displayed art.
   const handleContextMenu = (event) => {
     event.preventDefault()
-    onContextMenu?.(game, event)
+    const selector = selectedTemplate.type === 'legacy' ? 'img' : 'img[data-card-artwork]'
+    const imageSrc = getContextImageSrc(event.currentTarget.querySelector(selector))
+    onContextMenu?.(game, event, imageSrc)
   }
 
   const isCatalogEntry = game.isCatalogEntry === true
   const hasInstalledVersion = isCatalogEntry || game.hasInstalledVersion !== false
   const renderedBanner =
     selectedTemplate.type === 'legacy'
-      ? React.createElement(selectedTemplate.value, { game: resolvedGame, onSelect })
+      ? (
+          <div style={{ display: 'contents' }} onContextMenu={handleContextMenu}>
+            {React.createElement(selectedTemplate.value, { game: resolvedGame, onSelect })}
+          </div>
+        )
       : (
           <BannerLayoutRenderer
             game={resolvedGame}

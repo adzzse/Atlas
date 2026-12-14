@@ -1016,10 +1016,10 @@ const App = () => {
     window.electronAPI.showContextMenu(buildCollectionContextMenu(collection))
   }, [])
 
-  // One opener for the grid and the tree, so both menus are identical.
-  const openGameContextMenu = useCallback((game, event) => {
+  // Grid cards can supply artwork while tree rows use the same game actions.
+  const openGameContextMenu = useCallback((game, event, imageSrc) => {
     if (!game) return
-    const items = buildGameContextMenu({ game, collections, collectionIdsByRecord })
+    const items = buildGameContextMenu({ game, collections, collectionIdsByRecord, imageSrc })
     if (items.length === 0) return
     setGameMenu({ x: event?.clientX ?? 0, y: event?.clientY ?? 0, items })
   }, [collections, collectionIdsByRecord])
@@ -1050,6 +1050,12 @@ const App = () => {
         if (!prev || getWishlistIdentityKey(prev) !== identityKey) return prev
         return { ...prev, isWishlisted: !prev.isWishlisted }
       })
+    }
+    if (data.action === 'imageContext') {
+      window.electronAPI.runContextAction?.(data).then((result) => {
+        if (result?.success === false) toast.error('Image action failed', { message: result.error })
+      })
+      return
     }
     if (data.action === 'blacklistGame') {
       // The success path needs nothing here: the main process broadcasts

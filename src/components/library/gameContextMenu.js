@@ -2,6 +2,7 @@ import { buildCollectionMenuItems } from '../collections/collectionMenu.js'
 import { sortVersionsDesc } from '../detail/page/gameDetailUtils.js'
 import { linkableGameLinks } from '../detail/gameLinks.js'
 import { buildWishlistPayload } from '../../utils/wishlistPayload.js'
+import { buildImageContextMenu } from '../../utils/imageContextMenu.js'
 
 // Item tree for a game's context menu.
 //
@@ -19,7 +20,7 @@ import { buildWishlistPayload } from '../../utils/wishlistPayload.js'
  * @param {Array}  collections            All collections, for "Add to".
  * @param {Map}    collectionIdsByRecord   record_id -> [collectionId].
  */
-export function buildGameContextMenu({ game, collections = [], collectionIdsByRecord = null }) {
+export function buildGameContextMenu({ game, collections = [], collectionIdsByRecord = null, imageSrc = null }) {
   if (!game) return []
   const recordId = game.record_id
   const isLocal = game.isCatalogEntry !== true && game.isMetadataOnly !== true && Boolean(recordId)
@@ -187,6 +188,9 @@ export function buildGameContextMenu({ game, collections = [], collectionIdsByRe
       },
     })
   }
+
+  const imageItems = buildImageContextMenu(imageSrc)
+  if (imageItems.length) items.push({ label: 'Image', icon: 'fa-image', submenu: imageItems })
 
   if (!isLocal) {
     // Browse and wishlist rows have no local record, so library-management

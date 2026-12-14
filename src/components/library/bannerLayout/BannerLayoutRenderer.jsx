@@ -633,6 +633,7 @@ const BannerLayoutRenderer = ({ game, layout, onSelect, onContextMenu, onOpenUpd
             <SafeImage
               src={displaySrc}
               alt={displayTitle}
+              data-card-artwork=""
               className={`absolute inset-0 block w-full h-full pointer-events-none ${foregroundFitClass}`}
               style={{
                 objectPosition: objectPositionByImagePosition[imageConfig.position] || 'center',
@@ -651,6 +652,7 @@ const BannerLayoutRenderer = ({ game, layout, onSelect, onContextMenu, onOpenUpd
           <SafeImage
             src={displaySrc}
             alt={displayTitle}
+            data-card-artwork=""
             className={`block w-full h-full ${imageFitClass}`}
             style={{ objectPosition: objectPositionByImagePosition[imageConfig.position] || 'center' }}
             fallbackMode="transparent"

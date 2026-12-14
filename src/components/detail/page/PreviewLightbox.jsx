@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import SafeImage from '../../ui/SafeImage.jsx'
 import DashVideo from './DashVideo.jsx'
 import { toMediaSrc } from '../../../utils/mediaSrc.js'
+import { openImageContextMenu } from '../../../utils/imageContextMenu.js'
 
 // Navigation buttons scale with the viewport so they stay comfortably sized
 // on high-resolution displays (past 1080p) while keeping a sane minimum.
@@ -162,6 +163,7 @@ export default function PreviewLightbox({ previews, lightboxIndex, onClose, onPr
           src={current}
           alt={`Preview ${lightboxIndex + 1}`}
           fallbackLabel="Preview unavailable"
+          onContextMenu={openImageContextMenu}
           onLoad={(e) => setNatural({ w: e.target.naturalWidth, h: e.target.naturalHeight })}
           onClick={(e) => e.stopPropagation()}
           style={{ ...sizeStyle, display: 'block', border: '1px solid rgba(255,255,255,0.12)', boxShadow: '0 8px 40px rgba(0,0,0,0.6)' }}

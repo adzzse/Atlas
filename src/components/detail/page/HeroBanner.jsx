@@ -1,5 +1,6 @@
 import useImageFallback from '../../../hooks/useImageFallback.js'
 import SafeImage from '../../ui/SafeImage.jsx'
+import { openImageContextMenu } from '../../../utils/imageContextMenu.js'
 
 export default function HeroBanner({ game, heroOverride = null, logoOverride = null, bannerRef, bannerDimsRef, bannerMask, onLoad, onBack, showBack = true }) {
   const isCatalogEntry = game.isCatalogEntry === true
@@ -37,6 +38,7 @@ export default function HeroBanner({ game, heroOverride = null, logoOverride = n
       {heroUrl && (
         <SafeImage src={heroUrl} alt={`${game.title || 'Game'} hero image`}
           fallbackMode="hidden"
+          onContextMenu={openImageContextMenu}
           onLoad={(e) => {
             bannerDimsRef.current = { w: e.target.naturalWidth, h: e.target.naturalHeight }
             onLoad()
@@ -56,7 +58,7 @@ export default function HeroBanner({ game, heroOverride = null, logoOverride = n
       )}
 
       {/* Bottom fade */}
-      <div style={{ position: 'absolute', inset: 0, background: 'linear-gradient(to bottom, rgba(0,0,0,0.1) 0%, transparent 30%, var(--color-tertiary,#12161f) 100%)' }} />
+      <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', background: 'linear-gradient(to bottom, rgba(0,0,0,0.1) 0%, transparent 30%, var(--color-tertiary,#12161f) 100%)' }} />
 
       {/* Back button (top-left over the hero). Hidden once the action bar
           sticks — the bar shows its own Back button then. */}
