@@ -53,6 +53,8 @@ contextBridge.exposeInMainWorld("electronAPI", {
   removeBlacklistEntry: (identity) =>
     ipcRenderer.invoke("blacklist-remove", identity),
   getBlacklistEntries: () => ipcRenderer.invoke("blacklist-list"),
+  getBrowseBlacklistRules: () => ipcRenderer.invoke("browse-blacklist-rules"),
+  editBrowseBlacklistRule: (edit) => ipcRenderer.invoke("browse-blacklist-edit-rule", edit),
   validateLibraryPaths: () => ipcRenderer.invoke("validate-library-paths"),
   removeGame: (id) => ipcRenderer.invoke("remove-game", id),
   checkUpdates: () => ipcRenderer.invoke("check-updates"),

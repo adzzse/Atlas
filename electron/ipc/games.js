@@ -26,6 +26,9 @@ const { runClientAudit, repairClientAuditSection } = require('../db/clientAudit'
 const { auditSeasonMerges, applySeasonMerge, applyAllSeasonMerges } = require('../db/seasonMerge')
 // Required directly for the same curated-ctx reason as tagOverrides above.
 const { addBlacklistEntry, removeBlacklistEntry, getBlacklistEntries } = require('../db/blacklist')
+const {
+  normalizeBrowseBlacklistRule, readBrowseBlacklistRules, editBrowseBlacklistRules, withBrowseBlacklistRules,
+} = require('../db/browseBlacklistRules')
 const { parseCatalogRef } = require('../library/catalogRef')
 
 // Every window, not just the sender: both delete paths use this helper so the
@@ -457,6 +460,9 @@ function registerGamesHandlers(ctx) {
     return await withMedia(games)
   })
 
+  // Both Browse endpoints must use the current rules before counting or paging.
+  const browseFilters = (filters) => withBrowseBlacklistRules(filters, readBrowseBlacklistRules(ctx.appConfig))
+
   ipcMain.handle('get-catalog-games', async (event, args = {}) => {
     if (!BROWSE_MODE_ENABLED) {
       return { games: [], offset: 0, hasMore: false, total: 0 }
@@ -475,7 +481,7 @@ function registerGamesHandlers(ctx) {
         offset,
         limit,
         includeTotal: args?.includeTotal === true,
-        filters: args?.filters || {},
+        filters: browseFilters(args?.filters),
         search: args?.search || {},
         mediaStorageMode: getMediaStorageMode(),
       },
@@ -498,7 +504,7 @@ function registerGamesHandlers(ctx) {
         offset: 0,
         limit: 50,
         countOnly: true,
-        filters: args?.filters || {},
+        filters: browseFilters(args?.filters),
         search: args?.search || {},
         mediaStorageMode: getMediaStorageMode(),
       },
@@ -579,6 +585,29 @@ function registerGamesHandlers(ctx) {
   // the list does not need.
   ipcMain.handle('blacklist-list', async () => {
     return await getBlacklistEntries()
+  })
+
+  // Rules have their own Settings list because they match metadata, not identities.
+  ipcMain.handle('browse-blacklist-rules', () => readBrowseBlacklistRules(ctx.appConfig))
+
+  // Persist before refreshing the grid so a failed write leaves the old results valid.
+  ipcMain.handle('browse-blacklist-edit-rule', (_, edit) => {
+    const rule = normalizeBrowseBlacklistRule(edit)
+    const action = edit?.action
+    if (!rule || (action !== 'add' && action !== 'remove')) {
+      throw new Error('Enter a valid blacklist rule.')
+    }
+    const current = ctx.appConfig
+    const rules = readBrowseBlacklistRules(current)
+    const updated = editBrowseBlacklistRules(rules, rule, action)
+    if (updated === rules) return rules
+
+    const next = { ...current, BrowseBlacklist: { ...current?.BrowseBlacklist, rules: JSON.stringify(updated) } }
+    const ini = require('ini')
+    fs.writeFileSync(ctx.configPath, ini.stringify(next))
+    ctx.appConfig = next
+    broadcastBlacklistUpdated({ removedFromWishlist: false })
+    return updated
   })
 
   ipcMain.handle('validate-library-paths', async (event) => {

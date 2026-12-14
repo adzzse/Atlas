@@ -240,6 +240,9 @@ const buildDefaultConfig = (dataDir = '') => ({
   Search: {
     defaultFields: DEFAULT_SEARCH_FIELD_IDS.join(','),
   },
+  BrowseBlacklist: {
+    rules: '[]',
+  },
   // Whether the user has opted in to NSFW/adult ("Browse mode") content.
   // Deliberately NOT folded into another section — nsfwConfigured detection
   // checks for the literal ABSENCE of this key in the saved ini to decide

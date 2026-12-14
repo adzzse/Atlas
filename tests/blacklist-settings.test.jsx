@@ -9,6 +9,7 @@ import { settingsIcons } from '../src/components/settings/settingsIcons.js'
 // longer shows it, so there is nothing there to un-blacklist it from.
 
 let stored
+let rules
 let removed
 let blacklistListener
 
@@ -21,6 +22,7 @@ const renderSettled = async (ui) => {
 beforeEach(() => {
   cleanup()
   removed = []
+  rules = []
   blacklistListener = null
   stored = [
     { identity_key: 'f95:321', title: 'Unwanted', creator: 'Dev', source: 'f95', blacklisted_at: 1700000000 },
@@ -29,6 +31,14 @@ beforeEach(() => {
   vi.stubGlobal('window', Object.assign(globalThis.window, {
     electronAPI: {
       getBlacklistEntries: async () => stored,
+      getBrowseBlacklistRules: async () => rules,
+      getUniqueFilterOptions: async () => ({ tags: ['slow burn'], engines: ['Unity'], categories: [], statuses: [] }),
+      editBrowseBlacklistRule: vi.fn(async ({ action, type, value }) => {
+        rules = action === 'add'
+          ? [...rules, { type, value }]
+          : rules.filter((rule) => rule.type !== type || rule.value !== value)
+        return rules
+      }),
       removeBlacklistEntry: async (entry) => {
         removed.push(entry)
         stored = stored.filter((row) => row.identity_key !== entry.identity_key)
@@ -71,6 +81,30 @@ test('an empty blacklist says so', async () => {
   stored = []
   await renderSettled(<BlacklistSettings />)
   expect(screen.getByText('No blacklisted games.')).toBeTruthy()
+})
+
+test('adds a Browse rule, shows its saved value on reopening, and removes it', async () => {
+  const view = await renderSettled(<BlacklistSettings />)
+  expect(screen.getByText('No Browse rules.')).toBeTruthy()
+
+  fireEvent.change(screen.getByLabelText('Rule type'), { target: { value: 'engine' } })
+  expect(screen.getByLabelText('Engine').list.options[0].value).toBe('Unity')
+  fireEvent.change(screen.getByLabelText('Engine'), { target: { value: ' Unity ' } })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Add rule' })) })
+  expect(window.electronAPI.editBrowseBlacklistRule).toHaveBeenLastCalledWith({
+    action: 'add', type: 'engine', value: 'Unity',
+  })
+
+  view.unmount()
+  await renderSettled(<BlacklistSettings />)
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Remove Engine rule for Unity' }))
+  })
+  expect(window.electronAPI.editBrowseBlacklistRule).toHaveBeenLastCalledWith({
+    action: 'remove', type: 'engine', value: 'Unity',
+  })
+  expect(screen.getByText('No Browse rules.')).toBeTruthy()
+  expect(screen.getByText('Unwanted')).toBeTruthy()
 })
 
 // Blacklisting from the main window while Settings is open must show up here

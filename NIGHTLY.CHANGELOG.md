@@ -29,6 +29,7 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 - Windows games that require administrator access now fall back to the Windows UAC prompt when direct launch is denied. Launch errors are shown on the detail page instead of silently reporting success.
 
 ### Added
+- Settings → Blacklist can hide Browse games by tag, engine, category, or status. Rules persist across restarts, and matching games stay visible in Wishlist and Library.
 - A and D browse images in the preview viewer. Mouse Back closes the viewer and returns to the current game or its Media tab.
 - Right-click banners and preview images to copy the image, reveal a downloaded file or copy its path, or copy and open a streamed image URL.
 - Settings → Interface can open a game's About panel by default when you enter its details.

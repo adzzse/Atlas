@@ -223,9 +223,9 @@ module.exports = function registerSettingsHandlers(ctx) {
       const current = ctx.appConfig || {}
       const nextSettings = { ...current }
       for (const section of Object.keys(incoming)) {
-        // Updater baselines and notification receipts are main-process state;
-        // a stale full-config payload must not roll them back.
-        if (section === 'Updates') continue
+        // Dedicated handlers own update receipts and Browse blacklist rules.
+        // Other windows may still save an older full-config snapshot.
+        if (section === 'Updates' || section === 'BrowseBlacklist') continue
         const value = incoming[section]
         nextSettings[section] =
           value && typeof value === 'object' && !Array.isArray(value)
