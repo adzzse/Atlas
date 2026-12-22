@@ -1,6 +1,41 @@
+import { useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { LAUNCH_STATE, ACTION_BTN, STEAM_GREEN, STEAM_BLUE, STEAM_YELLOW, STEAM_GRAY, iconBtn, resolveActionBarRoutes } from './gameDetailUtils.js'
+import ConfirmModal from '../../ui/ConfirmModal.jsx'
+import ContextMenu from '../../ui/ContextMenu.jsx'
 import GogIcon from '../../ui/GogIcon.jsx'
 import SplitButtonMenu from './SplitButtonMenu.jsx'
+
+const TOOLBAR_PREFERENCE_KEY = 'atlasDetailToolbarButtons'
+const DEFAULT_TOOLBAR_BUTTONS = ['wishlist', 'favorite', 'website', 'folder']
+const TOOLBAR_BUTTONS = {
+  wishlist: { label: 'Wishlist', icon: 'fas fa-bookmark' },
+  favorite: { label: 'Favorite', icon: 'far fa-heart' },
+  website: { label: 'Website', icon: 'fas fa-external-link-alt' },
+  folder: { label: 'Open Game Folder', icon: 'fas fa-folder-open' },
+  properties: { label: 'Properties', icon: 'fas fa-sliders-h' },
+  refreshMedia: { label: 'Refresh Media', icon: 'fas fa-sync-alt' },
+  steam: { label: 'Open in Steam', icon: 'fab fa-steam' },
+  gog: { label: 'Open on GOG', icon: 'fas fa-store' },
+  about: { label: 'About & Description', icon: 'fas fa-info-circle' },
+  blacklist: { label: 'Blacklist', icon: 'fas fa-ban', danger: true },
+  uninstall: { label: 'Uninstall game files', icon: 'fas fa-hard-drive', danger: true },
+  uninstallSteam: { label: 'Uninstall from Steam', icon: 'fas fa-unlink', danger: true },
+  remove: { label: 'Remove Title from Library', icon: 'fas fa-minus-circle', danger: true },
+  delete: { label: 'Delete Title and Files', icon: 'fas fa-trash-alt', danger: true },
+}
+
+// An empty array is a valid preference: the overflow remains available even
+// when the user removes every shortcut.
+const loadToolbarButtons = () => {
+  try {
+    const saved = JSON.parse(globalThis.localStorage.getItem(TOOLBAR_PREFERENCE_KEY))
+    if (Array.isArray(saved)) return saved.filter((id) => Object.hasOwn(TOOLBAR_BUTTONS, id))
+  } catch {
+    // Missing storage or an unreadable preference should leave the bar usable.
+  }
+  return DEFAULT_TOOLBAR_BUTTONS
+}
 
 export default function ActionBar({
   game, actionVersion, latestVersion, canLaunch,
@@ -22,7 +57,7 @@ export default function ActionBar({
   canManageFavorite = false, isFavorite = false, favoriteBusy = false,
   launchState, isRefreshingMedia, canManageLocalTitle = true,
   onLaunch, playOpensPicker = false, onOpenProperties, onToggleWishlist, onRefreshMedia,
-  onOpenWebsite, onOpenSteam, onOpenGog, onUninstallSteam, onUninstall, onToggleFavorite, onToggleLocalImport,
+  onOpenWebsite, onOpenFolder, onOpenSteam, onOpenGog, onUninstallSteam, onUninstall, onToggleFavorite, onToggleLocalImport,
   onRemoveTitle, onDeleteTitle, onBack, onToggleEditLayout, editingLayout = false,
   onToggleInfo, showInfo = false, showBack = false,
   // Opens the mirror picker. Falls back to the old behaviour when the
@@ -151,6 +186,116 @@ export default function ActionBar({
       ? <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}><i className="fas fa-circle" style={{ fontSize: 9, color: 'var(--color-success)' }}></i>RUNNING</span>
     : <span style={{ display: 'flex', alignItems: 'center', gap: 7 }}><i className="fas fa-play" style={{ fontSize: 11 }}></i>PLAY</span>
 
+  const [toolbarButtons, setToolbarButtons] = useState(loadToolbarButtons)
+  const [draftButtons, setDraftButtons] = useState(null)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const moreButtonRef = useRef(null)
+
+  // Return to the control that opened the editor, even if all shortcuts are hidden.
+  const closeCustomizer = () => {
+    setDraftButtons(null)
+    moreButtonRef.current?.focus()
+  }
+
+  // Save on confirmation so closing or canceling the editor discards the draft.
+  const saveToolbarButtons = () => {
+    try {
+      globalThis.localStorage.setItem(TOOLBAR_PREFERENCE_KEY, JSON.stringify(draftButtons))
+    } catch (error) {
+      console.warn('Could not save detail toolbar buttons:', error)
+    }
+    setToolbarButtons(draftButtons)
+    closeCustomizer()
+  }
+
+  // Both surfaces use the same handler and availability for each command.
+  // A shortcut hidden in preferences should still work for the current title.
+  const bindings = {
+    wishlist: canManageWishlist && {
+      onSelect: onToggleWishlist,
+      label: isWishlisted ? 'Remove from Wishlist' : 'Add to Wishlist',
+      icon: wishlistBusy ? 'fas fa-circle-notch fa-spin' : 'fas fa-bookmark',
+      disabled: wishlistBusy,
+      style: {
+        ...ACTION_BTN, width: 'auto', minWidth: 146, height: 32,
+        background: isWishlisted ? 'var(--color-detail-wishlist-remove)' : 'var(--color-detail-wishlist-add)',
+        color: 'var(--color-detail-accent-text)',
+        opacity: wishlistBusy ? 0.65 : 1, cursor: wishlistBusy ? 'wait' : 'pointer',
+      },
+    },
+    favorite: canManageFavorite && {
+      onSelect: onToggleFavorite,
+      label: isFavorite ? 'Remove from Favorites' : 'Add to Favorites',
+      icon: favoriteBusy ? 'fas fa-circle-notch fa-spin' : isFavorite ? 'fas fa-heart' : 'far fa-heart',
+      disabled: favoriteBusy,
+      pressed: isFavorite,
+      style: isFavorite ? {
+        color: 'var(--color-detail-favorite)',
+        background: 'color-mix(in srgb, var(--color-detail-favorite) 14%, transparent)',
+        borderColor: 'color-mix(in srgb, var(--color-detail-favorite) 45%, transparent)',
+      } : undefined,
+    },
+    website: { onSelect: onOpenWebsite },
+    folder: canManageLocalTitle && actionVersion && {
+      onSelect: onOpenFolder,
+      disabled: !onOpenFolder,
+      title: onOpenFolder
+        ? `Open Game Folder (${actionVersion.version || 'selected version'})`
+        : 'The displayed version has no installed folder',
+      hint: onOpenFolder ? undefined : 'Folder unavailable',
+    },
+    properties: canManageLocalTitle && { onSelect: onOpenProperties },
+    refreshMedia: canManageLocalTitle && {
+      onSelect: onRefreshMedia, disabled: isRefreshingMedia,
+      icon: isRefreshingMedia ? 'fas fa-sync-alt fa-spin' : 'fas fa-sync-alt',
+    },
+    steam: { onSelect: onOpenSteam },
+    gog: { onSelect: onOpenGog },
+    about: {
+      onSelect: onToggleInfo, pressed: showInfo,
+      style: showInfo ? { background: 'var(--color-selected)' } : undefined,
+    },
+    blacklist: canBlacklist && {
+      onSelect: onBlacklist, disabled: blacklistBusy,
+      title: 'Hide this game from Browse. Undo in Settings > Blacklist.',
+    },
+    uninstall: onUninstall && {
+      onSelect: onUninstall,
+      disabled: launchState !== LAUNCH_STATE.IDLE,
+      title: launchState !== LAUNCH_STATE.IDLE ? 'Close the game to uninstall' : undefined,
+      hasDialog: true,
+    },
+    uninstallSteam: { onSelect: onUninstallSteam, hasDialog: true },
+    remove: canManageLocalTitle && { onSelect: onRemoveTitle, hasDialog: true },
+    delete: canManageLocalTitle && { onSelect: onDeleteTitle, hasDialog: true },
+  }
+  const actions = Object.entries(TOOLBAR_BUTTONS)
+    .filter(([id]) => bindings[id]?.onSelect || bindings[id]?.disabled)
+    .map(([id, definition]) => ({
+      id,
+      ...definition,
+      style: definition.danger ? { color: 'var(--color-danger)' } : undefined,
+      ...bindings[id],
+    }))
+  const hidden = actions.filter(({ id }) => !toolbarButtons.includes(id))
+  const ordinary = hidden.filter(({ danger }) => !danger)
+  const destructive = hidden.filter(({ danger }) => danger)
+  const menuItems = [
+    ...ordinary,
+    ...(ordinary.length ? [{ type: 'separator' }] : []),
+    ...(onToggleEditLayout ? [{
+      label: editingLayout ? 'Done editing layout' : 'Edit panel layout',
+      icon: 'fa-table-cells-large',
+      onSelect: onToggleEditLayout,
+    }] : []),
+    {
+      label: 'Customize toolbar',
+      icon: 'fa-sliders-h',
+      onSelect: () => setDraftButtons(toolbarButtons),
+    },
+    ...(destructive.length ? [{ type: 'separator' }, ...destructive] : []),
+  ]
+
   return (
     <div className="sticky top-0 z-30 bg-primary border-b border-border" style={{
       boxShadow: '0 2px 12px rgba(0,0,0,0.5)',
@@ -267,150 +412,88 @@ export default function ActionBar({
 
         <div style={{ flex: 1 }} />
 
-        {/* Icon buttons */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 2, position: 'relative' }}>
-          {canManageWishlist && (
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-0.5">
+          {actions.filter(({ id }) => toolbarButtons.includes(id)).map(({
+            id, label, icon, onSelect, disabled, title, style, pressed, hasDialog,
+          }) => (
             <button
-              onClick={onToggleWishlist}
-              disabled={wishlistBusy}
-              title={isWishlisted ? 'Remove from Wishlist' : 'Add to Wishlist'}
-              style={{
-                ...ACTION_BTN,
-                minWidth: 146,
-                height: 32,
-                background: isWishlisted ? 'var(--color-detail-wishlist-remove)' : 'var(--color-detail-wishlist-add)',
-                color: isWishlisted ? 'var(--color-detail-accent-text)' : 'var(--color-detail-accent-text)',
-                opacity: wishlistBusy ? 0.65 : 1,
-                cursor: wishlistBusy ? 'wait' : 'pointer',
-              }}
-              onMouseEnter={(e) => { if (!wishlistBusy) e.currentTarget.style.filter = 'brightness(1.12)' }}
-              onMouseLeave={(e) => { e.currentTarget.style.filter = 'none' }}
-            >
-              <span style={{ display: 'flex', alignItems: 'center', gap: 7, whiteSpace: 'nowrap' }}>
-                <i className={wishlistBusy ? 'fas fa-circle-notch fa-spin' : 'fas fa-bookmark'} style={{ fontSize: 11 }}></i>
-                {isWishlisted ? 'Remove from Wishlist' : 'Add to Wishlist'}
-              </span>
-            </button>
-          )}
-          {canBlacklist && onBlacklist && (
-            // The existing danger token, not a new detail-* one: a theme that
-            // predates this button has no value for a new variable, and an unset
-            // one renders the button transparent.
-            <button
-              onClick={onBlacklist}
-              disabled={blacklistBusy}
-              title="Hide this game from Browse. Undo in Settings > Blacklist."
-              style={{
-                ...ACTION_BTN,
-                height: 32,
-                background: 'var(--color-danger)',
-                color: 'var(--color-detail-accent-text)',
-                opacity: blacklistBusy ? 0.65 : 1,
-                cursor: blacklistBusy ? 'wait' : 'pointer',
-              }}
-              onMouseEnter={(e) => { if (!blacklistBusy) e.currentTarget.style.filter = 'brightness(1.12)' }}
-              onMouseLeave={(e) => { e.currentTarget.style.filter = 'none' }}
-            >
-              <span style={{ display: 'flex', alignItems: 'center', gap: 7, whiteSpace: 'nowrap' }}>
-                <i className={blacklistBusy ? 'fas fa-circle-notch fa-spin' : 'fas fa-ban'} style={{ fontSize: 11 }}></i>
-                Blacklist
-              </span>
-            </button>
-          )}
-          {canManageFavorite && (
-            <button
-              onClick={onToggleFavorite}
-              disabled={favoriteBusy}
-              title={isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
-              style={{
-                ...iconBtn(favoriteBusy),
-                background: isFavorite ? 'color-mix(in srgb, var(--color-detail-favorite) 14%, transparent)' : 'transparent',
-                borderColor: isFavorite ? 'color-mix(in srgb, var(--color-detail-favorite) 45%, transparent)' : 'transparent',
-              }}
-              className="hover:bg-secondary hover:border-border"
-            >
-              <i
-                className={favoriteBusy ? 'fas fa-circle-notch fa-spin' : isFavorite ? 'fas fa-heart' : 'far fa-heart'}
-                style={{ fontSize: 14, color: isFavorite ? 'var(--color-detail-favorite)' : 'inherit' }}
-              ></i>
-            </button>
-          )}
-          {/* No folder button here. It could only ever open actionVersion, from a
-              bar that says nothing about which version that is; it is on each
-              version card now, next to that version's playstate control. */}
-          {canManageLocalTitle && (
-            <>
-              <button onClick={onOpenProperties} title="Properties" style={iconBtn(false)} className="hover:bg-secondary hover:border-border">
-                <i className="fas fa-sliders-h" style={{ fontSize: 13 }}></i>
-              </button>
-              <button onClick={onRefreshMedia} disabled={isRefreshingMedia} title="Refresh Media" style={iconBtn(isRefreshingMedia)} className="hover:bg-secondary hover:border-border">
-                <i className={`fas fa-sync-alt ${isRefreshingMedia ? 'fa-spin' : ''}`} style={{ fontSize: 13 }}></i>
-              </button>
-            </>
-          )}
-          {game.siteUrl && (
-            <button onClick={onOpenWebsite} title="Website" style={iconBtn(false)} className="hover:bg-secondary hover:border-border">
-              <i className="fas fa-external-link-alt" style={{ fontSize: 13 }}></i>
-            </button>
-          )}
-          {onOpenSteam && (
-            <button onClick={onOpenSteam} title="Open in Steam" style={iconBtn(false)} className="hover:bg-secondary hover:border-border">
-              <i className="fab fa-steam" style={{ fontSize: 14 }}></i>
-            </button>
-          )}
-          {onOpenGog && (
-            <button onClick={onOpenGog} title="Open on GOG" style={iconBtn(false)} className="hover:bg-secondary hover:border-border">
-              <GogIcon size={16} />
-            </button>
-          )}
-          {onUninstall && (
-            <button
+              key={id}
               type="button"
-              onClick={onUninstall}
-              disabled={launchState !== LAUNCH_STATE.IDLE}
-              aria-label="Uninstall game files"
-              aria-haspopup="dialog"
-              title={launchState === LAUNCH_STATE.IDLE ? 'Uninstall game files' : 'Close the game to uninstall'}
-              style={{ ...iconBtn(launchState !== LAUNCH_STATE.IDLE), width: 'auto', minWidth: 34 }}
-              className="shrink-0 gap-1.5 text-xs hover:bg-secondary hover:border-border md:px-2"
+              onClick={onSelect}
+              title={title || label}
+              aria-label={label}
+              aria-pressed={pressed}
+              aria-haspopup={hasDialog ? 'dialog' : undefined}
+              disabled={disabled}
+              style={{ ...iconBtn(disabled), ...style }}
+              className="shrink-0 gap-1.5 text-sm hover:bg-secondary hover:border-border"
             >
-              <i className="fas fa-hard-drive" aria-hidden="true" style={{ fontSize: 13 }}></i>
-              <span className="hidden md:inline">Uninstall</span>
+              {id === 'gog' ? <GogIcon size={16} /> : <i className={icon} aria-hidden="true"></i>}
+              {id === 'wishlist' && <span className="whitespace-nowrap">{label}</span>}
             </button>
-          )}
-          {onUninstallSteam && (
-            <button onClick={onUninstallSteam} title="Uninstall from Steam" style={iconBtn(false)} className="hover:bg-secondary hover:border-border">
-              <i className="fas fa-unlink" style={{ fontSize: 13, color: 'var(--color-danger)' }}></i>
-            </button>
-          )}
-          {canManageLocalTitle && (
-            <>
-              <button onClick={onRemoveTitle} title="Remove Title from Library" style={iconBtn(false)} className="hover:bg-secondary hover:border-border">
-                <i className="fas fa-minus-circle" style={{ fontSize: 13, color: 'var(--color-danger)' }}></i>
-              </button>
-              <button onClick={onDeleteTitle} title="Delete Title and Files" style={iconBtn(false)} className="hover:bg-secondary hover:border-border">
-                <i className="fas fa-trash-alt" style={{ fontSize: 13, color: 'var(--color-danger)' }}></i>
-              </button>
-            </>
-          )}
-          <div style={{ width: 1, height: 22, background: 'rgba(255,255,255,0.15)', margin: '0 4px' }} />
+          ))}
           <button
-            onClick={onToggleEditLayout}
-            title={editingLayout ? 'Done editing layout' : 'Edit panel layout'}
-            style={{ ...iconBtn(false), background: editingLayout ? 'var(--color-accent)' : 'transparent', color: editingLayout ? 'var(--color-detail-accent-text, #fff)' : 'inherit' }}
-            className="hover:bg-secondary hover:border-border"
+            type="button"
+            ref={moreButtonRef}
+            onClick={() => setMenuOpen((open) => !open)}
+            title="More game actions"
+            aria-label="More game actions"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            style={iconBtn(false)}
+            className="shrink-0 hover:bg-secondary hover:border-border"
           >
-            <i className="fas fa-table-cells-large" style={{ fontSize: 13 }}></i>
-          </button>
-          <button
-            onClick={onToggleInfo}
-            title="About & Description"
-            style={{ ...iconBtn(false), background: showInfo ? 'rgba(255,255,255,0.08)' : 'transparent' }}
-            className="hover:bg-secondary hover:border-border"
-          >
-            <i className="fas fa-info-circle" style={{ fontSize: 14 }}></i>
+            <i className="fas fa-ellipsis" aria-hidden="true"></i>
           </button>
         </div>
+
+        {menuOpen && createPortal(
+          <ContextMenu
+            open
+            anchor={moreButtonRef.current}
+            items={menuItems}
+            onClose={() => {
+              setMenuOpen(false)
+              moreButtonRef.current?.focus()
+            }}
+          />,
+          document.body,
+        )}
+        {draftButtons && createPortal(
+          <ConfirmModal
+            open
+            title="Customize toolbar"
+            confirmLabel="Save"
+            onConfirm={saveToolbarButtons}
+            onCancel={closeCustomizer}
+            body={(
+              <div className="space-y-3">
+                <p className="text-muted">Choose which actions appear on the toolbar for all games. Hidden actions are available under More game actions.</p>
+                <div className="grid max-h-[45vh] gap-2 overflow-y-auto sm:grid-cols-2">
+                  {Object.entries(TOOLBAR_BUTTONS).map(([id, { label }], index) => (
+                    <label key={id} className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        autoFocus={index === 0}
+                        className="accent-accent"
+                        checked={draftButtons.includes(id)}
+                        onChange={(event) => {
+                          const checked = event.currentTarget.checked
+                          setDraftButtons((buttons) => checked ? [...buttons, id] : buttons.filter((buttonId) => buttonId !== id))
+                        }}
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+                <button type="button" className="rounded bg-button px-3 py-1.5 hover:bg-buttonHover" onClick={() => setDraftButtons(DEFAULT_TOOLBAR_BUTTONS)}>
+                  Reset to defaults
+                </button>
+              </div>
+            )}
+          />,
+          document.body,
+        )}
       </div>
     </div>
   )

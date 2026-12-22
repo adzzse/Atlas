@@ -11,6 +11,7 @@ beforeEach(() => {
     launchGame: vi.fn(async () => ({ success: true })),
     onGameRunState: vi.fn(() => () => {}),
     openExternalUrl: vi.fn(async () => {}),
+    openGameFolder: vi.fn(async () => ({ success: true })),
     setSelectedGameVersion: vi.fn(async () => ({ success: true })),
     deleteFolderRecursive: vi.fn(async () => ({ success: true })),
     deleteTitle: vi.fn(async () => ({ success: true })),
@@ -31,11 +32,27 @@ const openDetails = async (props = {}) => {
   }} {...props} />) })
 }
 
+// Hidden commands should still reach the same confirmations and callbacks.
+const chooseToolbarAction = (name) => {
+  fireEvent.click(screen.getByRole('button', { name: 'More game actions' }))
+  fireEvent.click(within(screen.getByRole('menu')).getByRole('menuitem', { name }))
+}
+
+test('panel editing opens from the menu and closes from the panel grid', async () => {
+  await openDetails()
+  expect(screen.queryByText(/Changes save automatically/)).toBeNull()
+  expect(screen.queryByTitle('Edit panel layout')).toBeNull()
+  chooseToolbarAction('Edit panel layout')
+  expect(screen.getByText(/Changes save automatically/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+  expect(screen.queryByText(/Changes save automatically/)).toBeNull()
+})
+
 test('partial media failures keep the fork warning in the in-app dialog', async () => {
   const nativeAlert = vi.spyOn(window, 'alert').mockImplementation(() => {})
   const onRefresh = vi.fn()
   await openDetails({ onRefresh })
-  fireEvent.click(screen.getByTitle('Refresh Media'))
+  chooseToolbarAction('Refresh Media')
   fireEvent.click(screen.getByRole('button', { name: 'Refresh', exact: true }))
   expect((await screen.findByText(/Media refresh completed with 2 failed image/)).textContent)
     .toContain('CDN timed out')
@@ -50,7 +67,7 @@ test('partial media failures keep the fork warning in the in-app dialog', async 
 test('the first Escape closes the remove confirmation and the next leaves details', async () => {
   const onBack = vi.fn()
   await openDetails({ onBack })
-  fireEvent.click(screen.getByTitle('Remove Title from Library'))
+  chooseToolbarAction('Remove Title from Library')
   expect(screen.getByRole('heading', { name: 'Remove title from library' })).toBeTruthy()
   fireEvent.keyDown(window, { key: 'Escape' })
   expect(onBack).not.toHaveBeenCalled()
@@ -75,6 +92,38 @@ const unconfiguredChapter = {
   version_id: 10, version: 'Chapter 3',
   game_path: 'D:/library/chapter3', exec_path: '', isInstalled: true,
 }
+
+test('Open Game Folder uses the exact version shown in the action bar', async () => {
+  await openDetails({ game: {
+    record_id: 41, title: 'Mixed game', selected_version_id: 10,
+    versions: [chapterTwo, unconfiguredChapter],
+  } })
+  // Play is available for only one version, so the bar displays that version.
+  fireEvent.click(screen.getByRole('button', { name: 'Open Game Folder' }))
+  expect(window.electronAPI.openGameFolder).toHaveBeenCalledExactlyOnceWith({
+    recordId: 41, versionId: 7, version: 'Chapter 2',
+  })
+  expect(window.electronAPI.setSelectedGameVersion).not.toHaveBeenCalled()
+})
+
+test('Open Game Folder follows the selected build when multiple builds can play', async () => {
+  await openDetails({ game: {
+    record_id: 41, title: 'Multiple builds', selected_version_id: 8,
+    versions: [chapterTwo, { ...sideStory, version: 'Chapter 2' }],
+  } })
+  fireEvent.click(screen.getByRole('button', { name: 'Open Game Folder' }))
+  expect(window.electronAPI.openGameFolder).toHaveBeenCalledExactlyOnceWith({
+    recordId: 41, versionId: 8, version: 'Chapter 2',
+  })
+})
+
+test('a missing displayed version has a disabled folder shortcut', async () => {
+  await openDetails({ game: { record_id: 41, title: 'Missing game', versions: [missingChapter] } })
+  const button = screen.getByRole('button', { name: 'Open Game Folder' })
+  expect(button.disabled).toBe(true)
+  fireEvent.click(button)
+  expect(window.electronAPI.openGameFolder).not.toHaveBeenCalled()
+})
 
 test('Play lists playable builds and opens the chosen build directly', async () => {
   await openDetails({ game: {
@@ -174,7 +223,7 @@ test('Uninstall warns which files are deleted and can mark the retained title Fi
   await openDetails({ onRefresh, game: {
     record_id: 41, title: 'Forbidden Thoughts', versions: [chapterTwo, missingChapter],
   } })
-  fireEvent.click(screen.getByRole('button', { name: 'Uninstall game files' }))
+  chooseToolbarAction('Uninstall game files')
   const warning = screen.getByRole('dialog', { name: 'Uninstall game files' })
   expect(within(warning).getByText(chapterTwo.game_path)).toBeTruthy()
   expect(within(warning).getByText(/keeps this game in your Library/)).toBeTruthy()
@@ -185,7 +234,7 @@ test('Uninstall warns which files are deleted and can mark the retained title Fi
   expect(window.electronAPI.deleteFolderRecursive).not.toHaveBeenCalled()
   expect(window.electronAPI.setGamePlaystate).not.toHaveBeenCalled()
 
-  fireEvent.click(screen.getByRole('button', { name: 'Uninstall game files' }))
+  chooseToolbarAction('Uninstall game files')
   const finish = screen.getByRole('checkbox', { name: 'Mark this game as Finished' })
   expect(finish.checked).toBe(false)
   fireEvent.click(finish)
@@ -209,7 +258,7 @@ test('Uninstall offers only installed local builds and deletes only the chosen f
       { version_id: 12, version: 'GOG build', source: 'gog', source_app_id: '902', isInstalled: true, game_path: 'D:/GOG/Season' },
     ],
   } })
-  fireEvent.click(screen.getByRole('button', { name: 'Uninstall game files' }))
+  chooseToolbarAction('Uninstall game files')
   const picker = screen.getByRole('dialog', { name: 'Choose a version to uninstall' })
   expect(within(picker).getAllByRole('button')).toHaveLength(3)
   expect(within(picker).getByRole('button', { name: /Chapter 2/ })).toBeTruthy()
@@ -229,7 +278,7 @@ test('Uninstall offers only installed local builds and deletes only the chosen f
 test('a failed uninstall reports the error and skips marking the title Finished', async () => {
   window.electronAPI.deleteFolderRecursive.mockResolvedValue({ success: false, error: 'Folder is in use' })
   await openDetails({ game: { record_id: 41, title: 'Forbidden Thoughts', versions: [chapterTwo] } })
-  fireEvent.click(screen.getByRole('button', { name: 'Uninstall game files' }))
+  chooseToolbarAction('Uninstall game files')
   fireEvent.click(screen.getByRole('checkbox', { name: 'Mark this game as Finished' }))
   fireEvent.click(screen.getByRole('button', { name: 'Delete Files' }))
   expect(await screen.findByText('Folder is in use')).toBeTruthy()

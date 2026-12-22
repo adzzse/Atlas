@@ -35,7 +35,7 @@ const iconClassName = (icon) =>
     ? icon
     : `fas ${icon}`
 
-export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, onAction }) {
+export default function ContextMenu({ open, x = 0, y = 0, anchor = null, items = [], onClose, onAction }) {
   const rootRef = useRef(null)
   // Portaled panels are not DOM descendants of rootRef, so the outside-click
   // check has to know about them or clicking any submenu item would close the
@@ -78,11 +78,21 @@ export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, o
     const rect = rootRef.current.getBoundingClientRect()
     const maxLeft = window.innerWidth - rect.width - EDGE_PADDING
     const maxTop = window.innerHeight - rect.height - EDGE_PADDING
+    // Button menus align to the trailing edge and can flip above their
+    // trigger when the sticky bar leaves too little room below it.
+    const trigger = anchor?.getBoundingClientRect()
+    const left = trigger ? trigger.right - rect.width : x
+    const top = trigger ? (trigger.bottom + 4 <= maxTop ? trigger.bottom + 4 : trigger.top - rect.height - 4) : y
     setPosition({
-      left: Math.max(EDGE_PADDING, Math.min(x, maxLeft)),
-      top: Math.max(EDGE_PADDING, Math.min(y, maxTop)),
+      left: Math.max(EDGE_PADDING, Math.min(left, maxLeft)),
+      top: Math.max(EDGE_PADDING, Math.min(top, maxTop)),
     })
-  }, [open, x, y, items])
+  }, [open, x, y, items, anchor])
+
+  // Keyboard activation should land inside the menu even though it is portaled.
+  useLayoutEffect(() => {
+    if (open && anchor) rootRef.current?.querySelector('button:enabled')?.focus({ preventScroll: true })
+  }, [open, anchor])
 
   // Collapsing the submenus is tied to the menu OPENING, which is the only thing
   // that should reset navigation. It used to live in the listener effect below,
@@ -97,6 +107,8 @@ export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, o
   useEffect(() => {
     if (!open) return undefined
     const onKey = (event) => {
+      // Let Tab continue from the original trigger after closing its menu.
+      if (anchor && event.key === 'Tab') { close(); return }
       if (event.key === 'Escape') {
         event.preventDefault()
         close()
@@ -120,18 +132,25 @@ export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, o
     // `capture` so the menu closes before an underlying element handles the
     // click; without it a right-click elsewhere reopens before this closes.
     const onPointerDown = (event) => {
-      if (rootRef.current?.contains(event.target)) return
+      if (rootRef.current?.contains(event.target) || anchor?.contains(event.target)) return
       for (const panel of panelsRef.current) {
         if (panel.contains(event.target)) return
       }
       close()
     }
+    // A page scroll can move the trigger, but scrolling a long menu should
+    // leave it open.
+    const onScroll = (event) => {
+      if (!(event.target instanceof Node) || !rootRef.current?.contains(event.target)) close()
+    }
+    if (anchor) window.addEventListener('scroll', onScroll, true)
     // Capture lets the lightbox and detail page see that Escape was consumed.
     window.addEventListener('keydown', onKey, true)
     window.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('blur', close)
     window.addEventListener('resize', close)
     return () => {
+      if (anchor) window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('keydown', onKey, true)
       window.removeEventListener('pointerdown', onPointerDown, true)
       window.removeEventListener('blur', close)
@@ -139,7 +158,7 @@ export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, o
     }
     // `close` is stable, so these listeners are registered once per open rather
     // than once per parent render.
-  }, [open, close])
+  }, [open, close, anchor])
 
   const run = useCallback((item) => {
     if (!item || item.disabled) return
@@ -178,7 +197,7 @@ export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, o
         <button
           type="button"
           disabled={item.disabled}
-          role={isCheckbox ? 'menuitemcheckbox' : undefined}
+          role={isCheckbox ? 'menuitemcheckbox' : anchor ? 'menuitem' : undefined}
           aria-checked={isCheckbox ? Boolean(item.checked) : undefined}
           // A parent with a submenu is still clickable — that is the point of
           // not using a native menu. Clicking Play launches; hovering reveals
@@ -223,7 +242,10 @@ export default function ContextMenu({ open, x = 0, y = 0, items = [], onClose, o
       ref={rootRef}
       role="menu"
       className="fixed z-[3000] rounded border border-border bg-primary p-1 shadow-2xl"
-      style={{ left: position.left, top: position.top, minWidth: MENU_MIN_WIDTH }}
+      style={{
+        left: position.left, top: position.top, minWidth: MENU_MIN_WIDTH,
+        ...(anchor ? { maxHeight: `calc(100vh - ${EDGE_PADDING * 2}px)`, overflowY: 'auto' } : {}),
+      }}
       onContextMenu={(event) => event.preventDefault()}
     >
       {items.map((item, index) => renderItem(item, index))}

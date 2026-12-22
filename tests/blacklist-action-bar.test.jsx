@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
 import { test, expect, vi, afterEach } from 'vitest'
-import { render, screen, cleanup, fireEvent } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, within } from '@testing-library/react'
 
 import ActionBar from '../src/components/detail/page/ActionBar.jsx'
 
-// The Blacklist button sits next to Add to Wishlist on a Browse title's detail
-// page. GameDetailPage decides canBlacklist (catalog row, not installed); the
-// bar only has to honour it and route the click.
+// Browse keeps Wishlist in the bar and offers Blacklist from the game actions menu.
 
 afterEach(cleanup)
 
@@ -27,24 +25,30 @@ const renderBar = (props = {}) =>
     />,
   )
 
-test('a Browse title shows Blacklist beside the wishlist button and routes the click', () => {
+// Check the default overflow path without pinning a destructive action.
+const openMore = () => {
+  fireEvent.click(screen.getByRole('button', { name: 'More game actions' }))
+  return within(screen.getByRole('menu'))
+}
+
+test('a Browse title offers Blacklist under more actions and routes the click', () => {
   const onBlacklist = vi.fn()
   renderBar({ canBlacklist: true, onBlacklist })
 
   expect(screen.getByText('Add to Wishlist')).toBeTruthy()
-  fireEvent.click(screen.getByText('Blacklist'))
+  fireEvent.click(openMore().getByRole('menuitem', { name: 'Blacklist' }))
   expect(onBlacklist).toHaveBeenCalledTimes(1)
 })
 
 test('no Blacklist button when the page says the title cannot be blacklisted', () => {
   renderBar({ canBlacklist: false, onBlacklist: vi.fn() })
-  expect(screen.queryByText('Blacklist')).toBeNull()
+  expect(openMore().queryByRole('menuitem', { name: 'Blacklist' })).toBeNull()
 })
 
 test('the button is disabled while the write is in flight', () => {
   const onBlacklist = vi.fn()
   renderBar({ canBlacklist: true, blacklistBusy: true, onBlacklist })
-  const button = screen.getByText('Blacklist').closest('button')
+  const button = openMore().getByRole('menuitem', { name: 'Blacklist' })
   expect(button.disabled).toBe(true)
   fireEvent.click(button)
   expect(onBlacklist).not.toHaveBeenCalled()

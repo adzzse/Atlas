@@ -680,6 +680,9 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   const canBlacklist = canManageWishlist && game.hasInstalledVersion !== true
   const versionOptions = sortVersionsDesc(game.versions || [])
   const playableVersions = versionOptions.filter(isPlayableVersion)
+  // Match the build named in the bar, which can differ from the selected card
+  // when a single playable build supplies the Play action.
+  const toolbarVersion = playableVersions.length === 1 ? playableVersions[0] : actionVersion
   // Store-managed installs should go through their clients. An imported local
   // build can have its own folder even when the title has a store mapping.
   const uninstallableVersions = versionOptions.filter((version) =>
@@ -849,9 +852,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
     }
   }
 
-  // Takes the version it was clicked on, not the selected one. versionId is
-  // exact where the version string is not -- see the note in gameContextMenu.js
-  // about duplicate and blank version labels.
+  // Both folder shortcuts pass their own build ID because labels can be blank or repeated.
   const openVersionFolder = async (version) => {
     if (!version?.game_path || version.isInstalled === false) return
     const result = await window.electronAPI.openGameFolder({
@@ -1419,7 +1420,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
 
       <ActionBar
         game={game}
-        actionVersion={playableVersions.length === 1 ? playableVersions[0] : actionVersion}
+        actionVersion={toolbarVersion}
         latestVersion={latestVersion}
         canLaunch={canLaunch}
         canInstallFromDetail={canInstallFromDetail}
@@ -1450,7 +1451,10 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
         onToggleWishlist={toggleWishlist}
         onToggleFavorite={toggleFavorite}
         onRefreshMedia={refreshMetadataAndImages}
-        onOpenWebsite={openWebsite}
+        onOpenWebsite={websiteUrl ? openWebsite : null}
+        onOpenFolder={canManageLocalTitle && toolbarVersion?.game_path && toolbarVersion.isInstalled !== false
+          ? () => openVersionFolder(toolbarVersion)
+          : null}
         onOpenUpdate={onOpenUpdate ? () => onOpenUpdate(game) : null}
         onOpenSteam={openSteam}
         onOpenGog={openGog}

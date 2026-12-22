@@ -4,6 +4,12 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import GameDetailPage from '../src/components/detail/GameDetailPage.jsx'
 import Interface from '../src/components/settings/Interface.jsx'
 
+// About is available in the overflow menu when it is not pinned.
+const toggleAbout = () => {
+  fireEvent.click(screen.getByRole('button', { name: 'More game actions' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: 'About & Description' }))
+}
+
 beforeEach(() => {
   window.electronAPI = {
     getPreviews: vi.fn(async () => []),
@@ -20,7 +26,8 @@ afterEach(() => { cleanup(); delete window.electronAPI })
 const renderGame = async (game) => {
   await act(async () => { render(<GameDetailPage game={{ record_id: 1, title: 'Example', versions: [], ...game }} />) })
   expect(window.electronAPI.updateLinksGet).not.toHaveBeenCalled()
-  await act(async () => { fireEvent.click(screen.getByTitle('About & Description')) })
+  toggleAbout()
+  await act(async () => {})
 }
 
 test('the saved Interface preference opens About on entry and keeps the manual choice during refresh', async () => {
@@ -44,7 +51,7 @@ test('the saved Interface preference opens About on entry and keeps the manual c
   const game = { record_id: 1, title: 'Example', versions: [], overview: 'Example description' }
   const detail = render(<GameDetailPage game={game} />)
   expect(await screen.findByText('Example description')).toBeTruthy()
-  fireEvent.click(screen.getByTitle('About & Description'))
+  toggleAbout()
   await act(async () => { detail.rerender(<GameDetailPage game={{ ...game, isFavorite: true }} />) })
   expect(screen.queryByText('Example description')).toBeNull()
   await act(async () => { detail.rerender(<GameDetailPage game={{ ...game, record_id: 2 }} />) })
@@ -67,10 +74,9 @@ test('a late default cannot reopen About after the player closes it', async () =
   window.electronAPI.getConfig.mockImplementationOnce(() => new Promise((resolve) => { loadConfig = resolve }))
   const game = { record_id: 1, title: 'Example', versions: [], overview: 'Example description' }
   render(<GameDetailPage game={game} />)
-  const button = screen.getByTitle('About & Description')
-  fireEvent.click(button)
+  toggleAbout()
   expect(screen.getByText('Example description')).toBeTruthy()
-  fireEvent.click(button)
+  toggleAbout()
   await act(async () => { loadConfig({ Interface: { autoOpenGameAbout: true } }) })
   expect(screen.queryByText('Example description')).toBeNull()
 })

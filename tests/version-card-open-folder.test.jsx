@@ -1,23 +1,10 @@
 // @vitest-environment jsdom
 import { test, expect, afterEach, vi } from 'vitest'
 import { render, screen, cleanup, fireEvent } from '@testing-library/react'
-import fs from 'fs'
-import path from 'path'
 
-import ActionBar from '../src/components/detail/page/ActionBar.jsx'
 import VersionCard from '../src/components/detail/page/VersionCard.jsx'
 
-// The nav bar's folder button could only ever open ONE version -- actionVersion,
-// the selected one -- while sitting in a bar that says nothing about versions.
-// To open a different one you had to select it first, which is a different
-// action with a persisted side effect (games.selected_version_id).
-//
-// It moves onto the card, beside that version's playstate control, where the
-// version it acts on is the one you are looking at.
-
 afterEach(cleanup)
-
-const GAME = { record_id: 1, title: 'Test Game', isUpdateAvailable: false }
 
 const version = (over = {}) => ({
   version: 'v1.0',
@@ -43,33 +30,6 @@ const renderCard = (props = {}) =>
   )
 
 const folderButton = () => screen.queryByRole('button', { name: /open folder/i })
-
-// ── Gone from the nav bar ───────────────────────────────────────────────────
-
-test('the action bar no longer carries a folder button', () => {
-  render(
-    <ActionBar
-      game={GAME}
-      canLaunch={true}
-      canManageLocalTitle={true}
-      launchState="idle"
-      onLaunch={() => {}}
-    />,
-  )
-  expect(folderButton()).toBeNull()
-})
-
-// The prop going unused would leave a dead wire between the page and the bar,
-// which is the shape of every "adding a handler with no caller" note in
-// CLAUDE.md.
-test('ActionBar takes no folder props at all', () => {
-  const source = fs.readFileSync(
-    path.join(__dirname, '..', 'src', 'components', 'detail', 'page', 'ActionBar.jsx'),
-    'utf8',
-  )
-  expect(source).not.toContain('canOpenFolder')
-  expect(source).not.toContain('onOpenFolder')
-})
 
 // ── On the card ─────────────────────────────────────────────────────────────
 
