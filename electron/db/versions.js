@@ -703,6 +703,20 @@ function mapVersionRow(row, forceInstalled = false, options = {}) {
   };
 }
 
+// Uninstall keeps the version rows. A finished title with no remaining install
+// can use its last played version or, for older records, its former installs.
+function hasLibraryUpdate(row, playstate, allVersions, installedVersions) {
+  if (installedVersions.length > 0 || playstate !== "finished") {
+    return getIsUpdateAvailable(row.latestVersion, installedVersions);
+  }
+
+  const lastPlayed = normalizeVersionName(row.last_played_version);
+  const history = lastPlayed.toLowerCase() === "unknown"
+    ? allVersions.filter((version) => version.game_path || version.last_played > 0)
+    : [{ version: lastPlayed }];
+  return getIsUpdateAvailable(row.latestVersion, history);
+}
+
 const toFiniteNumber = (value, fallback = 0) => {
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
@@ -1018,23 +1032,20 @@ ${bannerJoinClauses}
           }
           const allVersions = versionRows.map((v) => mapVersionRow(v, !!row.steam_id && isSteamInstallPath(v.game_path)));
           const installedVersions = allVersions.filter((v) => v.isInstalled);
+          const effectivePlaystate = effectiveTitlePlaystate(row.playstate, allVersions);
           const game = applyLocalSortAggregates(applyPersonalRatings({
             ...row,
             isFavorite: row.is_favorite === 1,
             playstate: row.playstate ?? null,
-            effectivePlaystate: effectiveTitlePlaystate(row.playstate, allVersions),
+            effectivePlaystate,
             engine: row.engine ? row.engine.replace(/''/g, "'") : row.engine,
             versions: allVersions,
             versionCount: versionRows.length,
-            isUpdateAvailable: false,
+            isUpdateAvailable: hasLibraryUpdate(row, effectivePlaystate, allVersions, installedVersions),
           }, row), allVersions, installedVersions);
           game.hasInstalledVersion = installedVersions.length > 0;
           game.totalVersionCount = versionRows.length;
           game.versionCount = installedVersions.length;
-          game.isUpdateAvailable = getIsUpdateAvailable(
-            row.latestVersion,
-            installedVersions,
-          );
           resolve(game);
         },
       );
@@ -1215,12 +1226,13 @@ ${bannerJoinClauses}
             const versions = includeUninstalled
               ? allVersions
               : installedVersions;
+            const effectivePlaystate = effectiveTitlePlaystate(row.playstate, allVersions);
 
             return applyLocalSortAggregates(applyPersonalRatings({
               ...row,
               isFavorite: row.is_favorite === 1,
               playstate: row.playstate ?? null,
-              effectivePlaystate: effectiveTitlePlaystate(row.playstate, allVersions),
+              effectivePlaystate,
               // Unescape engine to fix 'Ren''Py' issue
               engine: row.engine ? row.engine.replace(/''/g, "'") : row.engine,
               versions,
@@ -1228,10 +1240,7 @@ ${bannerJoinClauses}
               installedVersionCount: installedVersions.length,
               totalVersionCount: allVersions.length,
               hasInstalledVersion: installedVersions.length > 0,
-              isUpdateAvailable: getIsUpdateAvailable(
-                row.latestVersion,
-                installedVersions,
-              ),
+              isUpdateAvailable: hasLibraryUpdate(row, effectivePlaystate, allVersions, installedVersions),
             }, row), allVersions, installedVersions);
           })
           .filter(

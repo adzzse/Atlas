@@ -1552,6 +1552,20 @@ const App = () => {
           progress: result.processed || result.total,
           total: result.total,
         })
+        if (result.processed > 0) {
+          // The startup Library query can finish before the new catalog versions arrive.
+          const refreshedGames = await fetchGames()
+          setSelectedGame((current) => {
+            if (!current?.record_id || current.isMetadataOnly) return current
+            const refreshed = refreshedGames.find((game) => game.record_id === current.record_id)
+            if (!refreshed) return current
+            return {
+              ...current,
+              latestVersion: refreshed.latestVersion,
+              isUpdateAvailable: refreshed.isUpdateAvailable,
+            }
+          })
+        }
       }
       clearDbUpdateStatusSoon()
     } catch (error) {
@@ -1561,7 +1575,7 @@ const App = () => {
     } finally {
       dbUpdateRunningRef.current = false
     }
-  }, [clearDbUpdateStatusSoon])
+  }, [clearDbUpdateStatusSoon, fetchGames])
 
   // The nav "Updates" button opens a CHOOSER now. Refreshing library metadata is
   // still what one of its entries does — and still runs the online DB catalog
