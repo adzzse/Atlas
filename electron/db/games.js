@@ -5,7 +5,7 @@ const fs = require('fs')
 const fsPromises = fs.promises
 const dbModule = require('./index')
 const getDb = () => dbModule.db
-const { toLocalAssetPath, normalizeMediaStorageMode,
+const { toLocalAssetPath, getAssetBasePath, normalizeMediaStorageMode,
         buildBannerJoinClauses, buildBannerSelectFields } = require('./helpers')
 const { mapVersionRow, getVersionPathsForRecord } = require('./versions')
 const { deleteBanner, deletePreviews, deleteMediaAssets } = require('./media')
@@ -899,10 +899,64 @@ const deleteVersion = (recordId, version) =>
     );
   });
 
+// Older installs can leave derivatives without any matching rows. Restrict
+// the disk sweep to Atlas-generated filenames inside this title's cache.
+async function deleteDownloadedArt(recordId, appPath, isDev) {
+  const id = String(recordId)
+  if (!/^-?\d+$/.test(id)) return
+
+  const assetRoot = getAssetBasePath(appPath, isDev)
+  const directory = path.resolve(assetRoot, 'data', 'images', id)
+  const stat = await fsPromises.lstat(directory).catch(err => {
+    if (err.code !== 'ENOENT') throw err
+  })
+  if (!stat?.isDirectory() || stat.isSymbolicLink()) return
+
+  const entries = await fsPromises.readdir(directory, { withFileTypes: true })
+  const images = entries.filter(entry => entry.isFile() &&
+    /^(?:banner_[a-z0-9_]+_(?:mc|sc)|preview_[a-z0-9_]+_\d+_pr)\.webp$/i.test(entry.name))
+
+  if (images.length > 0) {
+    const references = await new Promise((resolve, reject) => {
+      getDb().all(
+        `SELECT path FROM banners WHERE record_id != ?
+         UNION SELECT path FROM previews WHERE record_id != ?
+         UNION SELECT path FROM media_assets WHERE record_id != ?`,
+        [recordId, recordId, recordId],
+        (err, rows) => err ? reject(err) : resolve(rows),
+      )
+    })
+    const sharedPaths = new Set(references.map(({ path: value }) => {
+      const filePath = path.resolve(assetRoot, String(value || '').replace(/^file:\/\//i, '').replace(/^\/(?=[a-z]:)/i, ''))
+      return process.platform === 'win32' ? filePath.toLowerCase() : filePath
+    }))
+
+    for (const image of images) {
+      const filePath = path.join(directory, image.name)
+      const key = process.platform === 'win32' ? filePath.toLowerCase() : filePath
+      if (sharedPaths.has(key)) continue
+      await fsPromises.unlink(filePath).catch(err => {
+        if (err.code !== 'ENOENT') throw err
+      })
+    }
+  }
+
+  await fsPromises.rmdir(directory).catch(err => {
+    if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(err.code)) throw err
+  })
+}
+
 // Full cleanup (images + mappings + versions + game record)
 
 const deleteGameCompletely = async (recordId, appPath, isDev) => {
   const warnings = [];
+
+  try {
+    await deleteDownloadedArt(recordId, appPath, isDev);
+  } catch (err) {
+    console.error("deleteGameCompletely downloaded art cleanup failed:", err);
+    return { success: false, error: "Downloaded art cleanup failed: " + err.message };
+  }
 
   try {
     await deleteBanner(recordId, appPath, isDev);

@@ -582,6 +582,7 @@ module.exports = function registerWindowsHandlers(ctx) {
         }
       }
       await removeEmptyParentDirectories(resolvedPath, appConfig?.Library?.gameFolder)
+      await require('../db/catalogIndex').refreshCatalogIndexInstallState(recordId)
       return { success: true }
     } catch (err) {
       console.error('delete-folder-recursive error:', err)

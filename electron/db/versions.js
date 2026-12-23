@@ -703,6 +703,13 @@ function mapVersionRow(row, forceInstalled = false, options = {}) {
   };
 }
 
+// Library lists and Browse share provider-specific launcher rules.
+function mapLibraryVersionRow(row, { steam_id, gog_id }, options) {
+  const providerInstalled = (Boolean(steam_id) && isSteamInstallPath(row.game_path)) ||
+    (Boolean(gog_id) && (row.in_place === 1 || Boolean(row.game_path)));
+  return mapVersionRow(row, providerInstalled, options);
+}
+
 // Uninstall keeps the version rows. A finished title with no remaining install
 // can use its last played version or, for older records, its former installs.
 function hasLibraryUpdate(row, playstate, allVersions, installedVersions) {
@@ -1209,16 +1216,7 @@ ${bannerJoinClauses}
         const games = rows
           .map((row) => {
             const allVersions = (versionsByRecordId[row.record_id] || []).map(
-              (version) =>
-                mapVersionRow(
-                  version,
-                  (!!row.steam_id && isSteamInstallPath(version.game_path)) ||
-                    // GOG installs launch via Galaxy or a resolved exe; treat a
-                    // GOG-mapped version as installed the same way Steam is so it
-                    // shows in the banner/library view without an Atlas mapping.
-                    (!!row.gog_id && (version.in_place === 1 || !!version.game_path)),
-                  { skipPathValidation },
-                ),
+              (version) => mapLibraryVersionRow(version, row, { skipPathValidation }),
             );
             const installedVersions = allVersions.filter(
               (version) => version.isInstalled,
@@ -1379,6 +1377,10 @@ const getCatalogGames = async (appPath, isDev, options = {}) => {
 
 const getCatalogGamesFromUnion = (appPath, isDev, options = {}) => {
   return new Promise((resolve, reject) => {
+    // Index-backed hydration must use the same install flag as the page/count.
+    // When the index is unavailable, use real build paths for the fallback too.
+    const hydrating = Array.isArray(options.hydrateKeys) && options.hydrateKeys.length > 0;
+    const installedSql = hydrating ? 'COALESCE(hydrated_index.is_installed, 0)' : '(installed_builds.value IS NOT NULL)';
     const rawOffset = Number.parseInt(options.offset, 10);
     const rawLimit = Number.parseInt(options.limit, 10);
     const offset = Number.isInteger(rawOffset) && rawOffset > 0 ? rawOffset : 0;
@@ -1606,9 +1608,9 @@ const getCatalogGamesFromUnion = (appPath, isDev, options = {}) => {
     addTagFilter(normalizedIncludesForTags, { logic: filters.tagLogic === 'OR' ? 'OR' : 'AND' });
     addTagFilter(normalizedExcludesForTags, { exclude: true });
     if (filters.installState === 'installed') {
-      filterWhereParts.push('catalog.is_installed = 1');
+      filterWhereParts.push(`${installedSql} = 1`);
     } else if (filters.installState === 'uninstalled') {
-      filterWhereParts.push('catalog.is_installed = 0');
+      filterWhereParts.push(`${installedSql} = 0`);
     }
     // Updates-available is only meaningful for installed entries, and is
     // evaluated separately in JS below (see the updateAvailable branch) —
@@ -1617,7 +1619,7 @@ const getCatalogGamesFromUnion = (appPath, isDev, options = {}) => {
     // function falls through to for non-updateAvailable callers is at
     // least scoped sensibly if both happen to be set.
     if (filters.updateAvailable === true) {
-      filterWhereParts.push('catalog.is_installed = 1');
+      filterWhereParts.push(`${installedSql} = 1`);
     }
     // Favorites and personal rating are local-record concepts (favorite
     // flag lives on `games`, personal rating on `game_personal_ratings`) —
@@ -1801,7 +1803,11 @@ const getCatalogGamesFromUnion = (appPath, isDev, options = {}) => {
                                 : browseSort === 'f95LatestOrderAsc'
                                   ? orderByNullableNumber('catalog.f95_latest_order', 'ASC')
                                   : 'ORDER BY title COLLATE NOCASE ASC, catalogKey ASC';
-    getTableColumns('f95_zone_data').then((f95Columns) => {
+    getTableColumns('f95_zone_data').then(async (f95Columns) => {
+      if (!hydrating) {
+        const { getInstalledCatalogRecords } = require('./catalogIndex');
+        queryParams.unshift(JSON.stringify([...(await getInstalledCatalogRecords())]));
+      }
       const hasThreadUpdated = f95Columns.has('thread_updated')
       const threadUpdatedSelect = hasThreadUpdated
         ? 'f95_zone_data.thread_updated AS thread_updated'
@@ -2248,14 +2254,16 @@ const getCatalogGamesFromUnion = (appPath, isDev, options = {}) => {
       const catalogJoins = `
         LEFT JOIN games AS local_games ON local_games.record_id = catalog.local_record_id
         LEFT JOIN game_personal_ratings AS local_ratings ON local_ratings.record_id = catalog.local_record_id
+        ${hydrating
+          ? 'LEFT JOIN catalog_index AS hydrated_index ON hydrated_index.catalog_key = catalog.catalogKey'
+          : 'LEFT JOIN json_each(?) AS installed_builds ON installed_builds.value = catalog.local_record_id'}
       `;
 
       // Hydration is already restricted to one page of keys and reordered in JS
       // by the caller, so the SQL sort is dropped for that path — keeping it
       // would re-sort 250 rows for nothing.
-      const hydrating = Array.isArray(options.hydrateKeys) && options.hydrateKeys.length > 0;
       const pagedQuery = `
-        SELECT catalog.*
+        SELECT catalog.*, ${installedSql} AS browse_install_flag
         FROM (${query}) catalog
         ${catalogJoins}
         ${whereClause}
@@ -2271,6 +2279,7 @@ const getCatalogGamesFromUnion = (appPath, isDev, options = {}) => {
 
       const mapCatalogRow = (row) => ({
         ...row,
+        is_installed: row.browse_install_flag,
         title: String(row.title || row.short_name || "Unknown Title"),
         creator: String(row.creator || "Unknown"),
         engine: row.engine ? String(row.engine).replace(/''/g, "'") : row.engine,
@@ -2284,9 +2293,9 @@ const getCatalogGamesFromUnion = (appPath, isDev, options = {}) => {
         f95LatestOrder: row.f95_latest_order || null,
         versions: [],
         versionCount: 0,
-        installedVersionCount: row.is_installed ? 1 : 0,
-        totalVersionCount: row.is_installed ? 1 : 0,
-        hasInstalledVersion: row.is_installed === 1,
+        installedVersionCount: row.browse_install_flag ? 1 : 0,
+        totalVersionCount: row.browse_install_flag ? 1 : 0,
+        hasInstalledVersion: row.browse_install_flag === 1,
         // Plain catalog rows never carry the local version history needed
         // to know this (see the updateAvailable branch below, which
         // computes it for real for that specific case) — left false here
@@ -2399,7 +2408,7 @@ const getCatalogGamesFromUnion = (appPath, isDev, options = {}) => {
       // does) needs this same JS comparison too, not the plain SQL count.
       if (filters.updateAvailable === true) {
         const candidateQuery = `
-          SELECT catalog.*
+          SELECT catalog.*, ${installedSql} AS browse_install_flag
           FROM (${query}) catalog
           ${catalogJoins}
           ${whereClause}
@@ -2579,6 +2588,8 @@ const checkPathExist = (gamePath, title) => {
 };
 
 module.exports = {
+  mapVersionRow,
+  mapLibraryVersionRow,
   addVersion,
   upsertVersion,
   updateVersion,

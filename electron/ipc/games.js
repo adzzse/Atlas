@@ -379,6 +379,7 @@ function registerGamesHandlers(ctx) {
 
       const result = await deleteVersion(recordId, version)
       if (!result?.changes) return { success: false, error: 'Version was not removed' }
+      await require('../db/catalogIndex').refreshCatalogIndexInstallState(recordId)
       emitGameUpdated(recordId)
       return { success: true }
     } catch (err) {
@@ -899,9 +900,9 @@ function registerGamesHandlers(ctx) {
   // repair exists, a `willChange` list so the UI can state the effect before the
   // user approves it. Nothing is modified until repair-client-audit-section is
   // called with a specific section id.
-  ipcMain.handle('run-client-audit', async () => {
+  ipcMain.handle('run-client-audit', async (event) => {
     try {
-      return { success: true, ...(await runClientAudit(ctx)) }
+      return { success: true, ...(await runClientAudit(ctx, { owner: event.sender })) }
     } catch (err) {
       console.error('run-client-audit error:', err)
       return { success: false, error: err.message, sections: [] }
@@ -915,6 +916,7 @@ function registerGamesHandlers(ctx) {
     clientAuditRepairInFlight = true
     try {
       const result = await repairClientAuditSection(String(sectionId || ''), ctx, {
+        owner: event.sender,
         onProgress: (payload) => {
           BrowserWindow.getAllWindows().forEach((win) => {
             if (!win.isDestroyed()) win.webContents.send('catalog-index-progress', payload)

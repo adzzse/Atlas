@@ -9,6 +9,9 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 ## Fork — unreleased
 
 ### Fixed
+- Full client check can sync Browse install flags, report incomplete game deletions, and preview and remove leftover image cache.
+- Deleting a Library title removes its downloaded banners and previews even when their database entries are missing.
+- Full client check reports image cache left by deleted titles and resolves media paths consistently during check and repair.
 - Image and collection context menus now follow the same Atlas theme as the game menu in every Atlas window.
 - F95zone thread refresh retries in the browser window when Chromium hits a redirect loop. About labels saved changelogs when the refresh fails.
 - Play lets you choose a chapter or side story when the game has multiple playable builds installed.

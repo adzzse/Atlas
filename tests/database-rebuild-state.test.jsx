@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { test, expect, beforeEach, vi } from 'vitest'
-import { render, screen, cleanup, act } from '@testing-library/react'
+import { render, screen, cleanup, act, fireEvent } from '@testing-library/react'
 import Database from '../src/components/settings/Database.jsx'
 
 // Each test gets its own progressListener so the mock can fire it on demand.
@@ -128,4 +128,28 @@ test('done event re-reads the index status', async () => {
     progressListener({ phase: 'done', processed: 600, total: 600, message: 'Catalog index ready' })
   })
   expect(screen.getByText(/600 entries indexed/)).toBeTruthy()
+})
+
+test('reviews orphan cache IDs before requesting deletion', async () => {
+  const repair = vi.fn(async () => ({ success: true, changes: ['ID 45: removed 1 file.'] }))
+  window.electronAPI.repairClientAuditSection = repair
+  window.electronAPI.runClientAudit = async () => ({
+    success: true, totalIssues: 1, durationMs: 50,
+    sections: [{
+      id: 'imageCache', label: 'Image cache cleanup', status: 'issues', findings: [],
+      repairable: true, repairLabel: 'Review cache cleanup',
+      willChange: ['ID 45 · 1 file(s) · 10 B'],
+    }],
+  })
+  await renderSettled(<Database />)
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Run full client check' })) })
+  fireEvent.click(screen.getByRole('button', { name: /image cache cleanup/i }))
+  fireEvent.click(screen.getByRole('button', { name: 'Review cache cleanup' }))
+  expect(screen.getByText('ID 45 · 1 file(s) · 10 B')).toBeTruthy()
+  expect(repair).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(repair).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Review cache cleanup' }))
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Delete reviewed cache' })) })
+  expect(repair).toHaveBeenCalledWith('imageCache')
 })

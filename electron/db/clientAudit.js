@@ -24,9 +24,14 @@
 
 const fs = require('fs')
 const path = require('path')
+const { fileURLToPath } = require('url')
 const dbModule = require('./index')
 const getDb = () => dbModule.db
 const { withWriteLock, withTransaction } = require('./writeLock')
+const { STAGING_PREFIX } = require('../deleteUtils')
+
+// Keep the reviewed file list in the main process and bind it to the window.
+const cacheReviews = new WeakMap()
 
 const dbAll = (sql, params = []) =>
   new Promise((resolve, reject) => {
@@ -252,6 +257,39 @@ const auditBrowseIndex = async () => {
   return result
 }
 
+// The catalog's local link preserves title metadata and play history even
+// when the projection's install flag needs to change.
+const browseInstallDrift = async () => {
+  if (!(await tableExists('catalog_index'))) return []
+  const rows = await dbAll(`SELECT DISTINCT ci.local_record_id AS id, ci.is_installed AS flag,
+      COALESCE(g.title, ci.title) AS title
+    FROM catalog_index ci LEFT JOIN games g ON g.record_id = ci.local_record_id
+    WHERE ci.local_record_id IS NOT NULL OR ci.is_installed != 0`)
+  const { getInstalledCatalogRecords } = require('./catalogIndex')
+  const installed = await getInstalledCatalogRecords([...new Set(rows.map(row => row.id).filter(id => id != null))])
+  return rows.filter(row => row.flag !== Number(installed.has(row.id)))
+    .map(row => ({ ...row, actual: Number(installed.has(row.id)) }))
+}
+
+const auditBrowseInstall = async () => {
+  const result = section('browseInstall', 'Browse install status',
+    'Compares Browse install flags with the build paths used by the Library.')
+  const drift = await browseInstallDrift()
+  const titles = [...new Set(drift.map(row => row.id ?? row.title))]
+  addFinding(result, 'Browse titles with the wrong install status', titles.length,
+    'The Installed and Uninstalled filters can return the wrong titles.',
+    [...new Set(drift.map(row => row.title || `ID ${row.id}`))].slice(0, 10))
+  if (drift.length) {
+    result.repairable = true
+    result.repairLabel = 'Sync Browse install status'
+    result.willChange = [
+      `Recheck build paths and correct the install flags for ${titles.length} affected title(s).`,
+      'Keep Library titles, play history and recorded build paths.',
+    ]
+  }
+  return result
+}
+
 // ── 3. database integrity ────────────────────────────────────────────────────
 
 const auditDatabaseIntegrity = async () => {
@@ -326,7 +364,50 @@ const auditDatabaseIntegrity = async () => {
 
 // ── 4. library files ─────────────────────────────────────────────────────────
 
-const auditLibraryFiles = async () => {
+// Staged deletions may be nested below a creator or a game. Descend through
+// real directories only and keep save examples alongside the leftover path.
+async function findStagedGameFolders(root) {
+  if (!root || !fs.existsSync(root)) return []
+  const staged = []
+  const pending = [{ dir: path.resolve(root), item: null }]
+  while (pending.length) {
+    const { dir, item } = pending.pop()
+    let entries
+    try { entries = await fs.promises.readdir(dir, { withFileTypes: true }) }
+    catch (err) {
+      if (!['ENOENT', 'EPERM', 'EACCES'].includes(err.code)) throw err
+      if (item) item.incomplete = true
+      continue
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        let owner = item
+        if (!owner && entry.name.startsWith(STAGING_PREFIX)) {
+          owner = { path: full, bytes: 0, files: 0, saves: [], incomplete: false }
+          staged.push(owner)
+        }
+        pending.push({ dir: full, item: owner })
+      } else if (item && entry.isFile()) {
+        try {
+          const stat = await fs.promises.lstat(full)
+          if (!stat.isFile()) continue
+          item.bytes += stat.size
+          item.files += 1
+          if (item.saves.length < 5 && /\.(sav|save|rpgsave|rvdata2?|rmmzsave|rpgmvp\.save|lsd)$/i.test(entry.name)) {
+            item.saves.push(path.relative(item.path, full))
+          }
+        } catch (err) {
+          if (!['ENOENT', 'EPERM', 'EACCES'].includes(err.code)) throw err
+          item.incomplete = true
+        }
+      }
+    }
+  }
+  return staged
+}
+
+const auditLibraryFiles = async (ctx) => {
   const result = section('files', 'Library files',
     'Checks that installed versions still point at folders and launchers that exist on disk.')
   try {
@@ -361,6 +442,15 @@ const auditLibraryFiles = async () => {
       'the folder for a launcher.',
       missingExes.slice(0, 10))
 
+    const staging = await findStagedGameFolders(ctx?.appConfig?.Library?.gameFolder)
+    addFinding(result, 'Folders left by incomplete deletions', staging.length,
+      'These staging folders may still contain game files and saves. They are reported for manual review.',
+      staging.slice(0, 10).map(item => {
+        const saves = item.saves.length ? `. Save files: ${item.saves.join(', ')}` : ''
+        const unread = item.incomplete ? '. Some contents could not be read' : ''
+        return `${item.path} (${item.files} file(s), ${item.bytes.toLocaleString()} B)${saves}${unread}`
+      }))
+
     if (result.count === 0) {
       result.findings.push({
         label: `All ${rows.length.toLocaleString()} installed version path(s) verified`,
@@ -385,9 +475,24 @@ const auditLibraryFiles = async () => {
 
 // ── 5. images and media ──────────────────────────────────────────────────────
 
+// Downloaded art is stored relative to the asset base. Older image references
+// may instead be relative to imagesDir, so keep both layouts readable.
+function resolveAuditImagePath(value, ctx, imagesDir) {
+  if (/^file:\/\//i.test(value)) {
+    try { return fileURLToPath(value) } catch { return value }
+  }
+  if (path.isAbsolute(value) || !imagesDir) return value
+  const normalized = value.replace(/\\/g, '/')
+  if (normalized.startsWith('data/images/')) {
+    const assetBase = ctx?.getAssetBasePath?.() || path.dirname(path.dirname(imagesDir))
+    return path.join(assetBase, normalized)
+  }
+  return path.join(imagesDir, normalized)
+}
+
 const auditMedia = async (ctx) => {
   const result = section('media', 'Images and previews',
-    'Verifies that stored banner and preview references still resolve, and finds image files no longer referenced by any game.')
+    'Verifies stored banner and preview paths and finds image cache folders for titles no longer in the Library.')
   try {
     const imagesDir = ctx?.imagesDir || (ctx?.dataDir ? path.join(ctx.dataDir, 'images') : null)
 
@@ -403,9 +508,7 @@ const auditMedia = async (ctx) => {
             AND b.path NOT LIKE 'http%'`)
       let n = 0
       for (const row of rows) {
-        const full = path.isAbsolute(row.path) || !imagesDir
-          ? row.path
-          : path.join(imagesDir, row.path)
+        const full = resolveAuditImagePath(row.path, ctx, imagesDir)
         if (!fs.existsSync(full)) {
           missingBanners += 1
           if (missingBannerSamples.length < 10) {
@@ -420,21 +523,26 @@ const auditMedia = async (ctx) => {
       'dead reference so Atlas falls back to streaming or re-downloading.',
       missingBannerSamples)
 
+    let missingPreviews = 0
     let missingAssets = 0
-    if (await tableExists('media_assets')) {
+    for (const table of ['previews', 'media_assets']) {
+      if (!(await tableExists(table))) continue
       const rows = await dbAll(
-        `SELECT path FROM media_assets
+        `SELECT path FROM ${table}
           WHERE path IS NOT NULL AND path != '' AND path NOT LIKE 'http%'`)
+      let missing = 0
       let n = 0
       for (const row of rows) {
-        const full = path.isAbsolute(row.path) || !imagesDir
-          ? row.path
-          : path.join(imagesDir, row.path)
-        if (!fs.existsSync(full)) missingAssets += 1
+        const full = resolveAuditImagePath(row.path, ctx, imagesDir)
+        if (!fs.existsSync(full)) missing += 1
         if ((n += 1) % 200 === 0) await yieldToLoop()
       }
+      if (table === 'previews') missingPreviews = missing
+      else missingAssets = missing
     }
-    addFinding(result, 'Preview references with no file on disk', missingAssets,
+    addFinding(result, 'Preview references with no file on disk', missingPreviews,
+      'Repair clears these dead references.')
+    addFinding(result, 'Media asset references with no file on disk', missingAssets,
       'Repair clears these dead references.')
 
     if (await tableExists('media_assets')) {
@@ -446,54 +554,11 @@ const auditMedia = async (ctx) => {
         'Image records kept for games that no longer exist.')
     }
 
-    // Unreferenced files on disk are reported with their total size but never
-    // deleted here — matching a file back to a record by filename alone is not
-    // reliable enough to justify removing a user's images.
-    if (imagesDir && fs.existsSync(imagesDir)) {
-      const referenced = new Set()
-      for (const table of ['banners', 'media_assets', 'previews']) {
-        if (!(await tableExists(table))) continue
-        const rows = await dbAll(
-          `SELECT path FROM ${table} WHERE path IS NOT NULL AND path != ''`)
-        for (const row of rows) referenced.add(path.basename(String(row.path)))
-      }
-      let orphanFiles = 0
-      let orphanBytes = 0
-      const walk = async (dir, depth = 0) => {
-        if (depth > 4) return
-        let entries = []
-        try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
-        for (const entry of entries) {
-          const full = path.join(dir, entry.name)
-          if (entry.isDirectory()) { await walk(full, depth + 1); continue }
-          if (!/\.(webp|jpg|jpeg|png|gif|mp4|webm)$/i.test(entry.name)) continue
-          if (referenced.has(entry.name)) continue
-          orphanFiles += 1
-          try { orphanBytes += fs.statSync(full).size } catch { /* vanished */ }
-          if (orphanFiles % 200 === 0) await yieldToLoop()
-        }
-      }
-      await walk(imagesDir)
-      if (orphanFiles > 0) {
-        const mb = (orphanBytes / 1024 / 1024).toFixed(1)
-        result.findings.push({
-          label: 'Image files not referenced by any game',
-          count: orphanFiles,
-          detail: `About ${mb} MB in ${path.basename(imagesDir)}. Reported only — ` +
-                  'Atlas will not delete image files automatically. Remove them yourself ' +
-                  'if you want the space back.',
-          samples: null,
-        })
-        result.status = 'issues'
-        result.count += orphanFiles
-      }
-    }
-
     if (result.count === 0) {
       result.findings.push({ label: 'All image references resolve', count: 0, detail: null, samples: null })
     }
 
-    const clearable = missingBanners + missingAssets
+    const clearable = missingBanners + missingPreviews + missingAssets
     if (clearable > 0) {
       result.repairable = true
       result.repairLabel = 'Clear dead image references'
@@ -507,6 +572,82 @@ const auditMedia = async (ctx) => {
   } catch (err) {
     result.status = 'error'
     result.error = err.message
+  }
+  return result
+}
+
+// Shared paths can point into another ID's folder. A live reference takes
+// priority over the folder name for both the preview and the deletion check.
+async function activeCacheReferences(ctx, imagesDir) {
+  const references = new Set()
+  for (const table of ['banners', 'previews', 'media_assets']) {
+    if (!(await tableExists(table))) continue
+    const rows = await dbAll(`SELECT m.path FROM ${table} m JOIN games g ON g.record_id = m.record_id
+      WHERE m.path IS NOT NULL AND m.path != '' AND m.path NOT LIKE 'http%'`)
+    for (const { path: value } of rows) {
+      const resolved = path.resolve(resolveAuditImagePath(value, ctx, imagesDir))
+      references.add(process.platform === 'win32' ? resolved.toLowerCase() : resolved)
+    }
+  }
+  return references
+}
+
+const lstatOrMissing = (file) => {
+  // A missing entry may have been removed since the directory was enumerated.
+  try { return fs.lstatSync(file) }
+  catch (err) {
+    if (err.code !== 'ENOENT') throw err
+    return null
+  }
+}
+
+const auditImageCache = async (ctx, owner) => {
+  const result = section('imageCache', 'Image cache cleanup',
+    'Finds leftover media in cache folders for IDs absent from the Library.')
+  cacheReviews.delete(owner)
+  const imagesDir = ctx?.imagesDir || (ctx?.dataDir ? path.join(ctx.dataDir, 'images') : null)
+  if (!imagesDir || !lstatOrMissing(imagesDir)?.isDirectory()) return result
+
+  const realRoot = await fs.promises.realpath(imagesDir)
+  const activeIds = new Set((await dbAll('SELECT record_id FROM games')).map(row => String(row.record_id)))
+  const references = await activeCacheReferences(ctx, imagesDir)
+  const folders = []
+  const entries = await fs.promises.readdir(realRoot, { withFileTypes: true })
+  for (const entry of entries) {
+    if (!entry.isDirectory() || !/^-?\d+$/.test(entry.name) || activeIds.has(entry.name)) continue
+    const dir = path.join(realRoot, entry.name)
+    const identity = lstatOrMissing(dir)
+    if (!identity?.isDirectory()) continue
+    const contents = await fs.promises.readdir(dir, { withFileTypes: true })
+    const files = []
+    for (const item of contents) {
+      if (!item.isFile() || !/\.(webp|jpg|jpeg|png|gif|mp4|webm)$/i.test(item.name)) continue
+      const full = path.resolve(imagesDir, entry.name, item.name)
+      if (references.has(process.platform === 'win32' ? full.toLowerCase() : full)) continue
+      const stat = lstatOrMissing(path.join(dir, item.name))
+      if (stat?.isFile()) files.push({ name: item.name, stat })
+    }
+    if (files.length || contents.length === 0) folders.push({ id: entry.name, identity, files })
+  }
+
+  const fileCount = folders.reduce((sum, folder) => sum + folder.files.length, 0)
+  const empty = folders.filter(folder => folder.files.length === 0)
+  addFinding(result, 'Image files for deleted games', fileCount,
+    'Review the affected IDs and sizes before deleting these cache files.')
+  addFinding(result, 'Empty image folders for deleted games', empty.length,
+    'These cache folders are empty and their title IDs are absent from the Library.',
+    empty.map(folder => folder.id).slice(0, 10))
+  if (folders.length) {
+    cacheReviews.set(owner, { imagesDir, realRoot, folders })
+    result.repairable = true
+    result.repairLabel = 'Review cache cleanup'
+    result.willChange = [
+      'Delete the reviewed files and remove their folders if empty. IDs and files are rechecked at confirmation.',
+      ...folders.map(({ id, files }) => {
+        const bytes = files.reduce((sum, file) => sum + file.stat.size, 0)
+        return `ID ${id} · ${files.length} file(s) · ${bytes.toLocaleString()} B`
+      }),
+    ]
   }
   return result
 }
@@ -564,15 +705,17 @@ const auditMaintenance = async () => {
 
 // ── runner ───────────────────────────────────────────────────────────────────
 
-const runClientAudit = async (ctx = {}) => {
+const runClientAudit = async (ctx = {}, { owner = ctx } = {}) => {
   const startedAt = Date.now()
   const sections = []
   const checks = [
     () => auditConfig(ctx),
     () => auditBrowseIndex(),
+    () => auditBrowseInstall(),
     () => auditDatabaseIntegrity(),
-    () => auditLibraryFiles(),
+    () => auditLibraryFiles(ctx),
     () => auditMedia(ctx),
+    () => auditImageCache(ctx, owner),
     () => auditMaintenance(),
   ]
   for (const check of checks) {
@@ -613,7 +756,6 @@ const repairDatabaseSection = async () => {
 
 const repairMediaSection = async (ctx) => {
   const imagesDir = ctx?.imagesDir || (ctx?.dataDir ? path.join(ctx.dataDir, 'images') : null)
-  const resolve = (p) => (path.isAbsolute(p) || !imagesDir ? p : path.join(imagesDir, p))
   const changes = []
 
   const deadIn = async (table) => {
@@ -621,7 +763,7 @@ const repairMediaSection = async (ctx) => {
     const rows = await dbAll(
       `SELECT rowid, path FROM ${table}
         WHERE path IS NOT NULL AND path != '' AND path NOT LIKE 'http%'`)
-    return rows.filter((row) => !fs.existsSync(resolve(row.path))).map((row) => row.rowid)
+    return rows.filter((row) => !fs.existsSync(resolveAuditImagePath(row.path, ctx, imagesDir))).map((row) => row.rowid)
   }
 
   const deadBanners = await deadIn('banners')
@@ -698,10 +840,82 @@ const repairBrowseIndexSection = async ({ onProgress } = {}) => {
   }
 }
 
+// Only the index flag changes. Recompute inside the write lock so a repair
+// cannot apply a stale snapshot over a concurrent catalog update.
+const repairBrowseInstall = async () => {
+  let changed = 0
+  await withTransaction('audit.browseInstall', dbRun, async () => {
+    for (const { id, actual } of await browseInstallDrift()) {
+      const res = await dbRun(`UPDATE catalog_index SET is_installed = ?
+        WHERE local_record_id IS ? AND is_installed != ?`, [actual, id, actual])
+      changed += res.changes
+    }
+  })
+  return { changes: [`Updated ${changed} Browse index entr${changed === 1 ? 'y' : 'ies'}.`] }
+}
+
+// Never expand an approved list. File identity checks preserve cache that
+// arrived or was replaced after the preview, even inside a reviewed folder.
+const repairImageCache = async (ctx, owner) => {
+  const plan = cacheReviews.get(owner)
+  cacheReviews.delete(owner)
+  if (!plan) throw new Error('Run Full client check to review the cache before cleaning it.')
+  const { imagesDir, realRoot, folders } = plan
+  if (await fs.promises.realpath(imagesDir) !== realRoot) {
+    throw new Error('The cache location changed. Run Full client check again.')
+  }
+  const changes = []
+  for (const folder of folders) {
+    const references = await activeCacheReferences(ctx, imagesDir)
+    if (await dbGet('SELECT 1 FROM games WHERE record_id = ?', [folder.id])) {
+      changes.push(`Skipped ID ${folder.id}: it is now in the Library.`)
+      continue
+    }
+    const dir = path.join(realRoot, folder.id)
+    const current = lstatOrMissing(dir)
+    if (!current?.isDirectory() || current.ino !== folder.identity.ino || current.dev !== folder.identity.dev) {
+      changes.push(`Skipped ID ${folder.id}: its folder changed.`)
+      continue
+    }
+    let removed = 0
+    let skipped = 0
+    for (const file of folder.files) {
+      const target = path.join(dir, file.name)
+      const resolved = path.resolve(imagesDir, folder.id, file.name)
+      const referenceKey = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+      const stat = lstatOrMissing(target)
+      if (!stat?.isFile() || stat.ino !== file.stat.ino || stat.dev !== file.stat.dev ||
+          stat.size !== file.stat.size || stat.mtimeMs !== file.stat.mtimeMs || references.has(referenceKey)) {
+        skipped += 1
+        continue
+      }
+      try {
+        fs.unlinkSync(target)
+        removed += 1
+      } catch (err) {
+        changes.push(`ID ${folder.id}: could not remove ${file.name} (${err.code || err.message}).`)
+      }
+    }
+    let removedFolder = false
+    try {
+      fs.rmdirSync(dir)
+      removedFolder = true
+    } catch (err) {
+      if (!['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(err.code)) {
+        changes.push(`ID ${folder.id}: could not remove its empty folder (${err.code || err.message}).`)
+      }
+    }
+    changes.push(`ID ${folder.id}: removed ${removed} file(s)${removedFolder ? ' and the empty folder' : ''}${skipped ? `, skipped ${skipped} changed or in-use file(s)` : ''}.`)
+  }
+  return { changes }
+}
+
 const repairClientAuditSection = async (sectionId, ctx = {}, options = {}) => {
   switch (sectionId) {
     case 'database': return repairDatabaseSection()
     case 'media': return repairMediaSection(ctx)
+    case 'imageCache': return repairImageCache(ctx, options.owner || ctx)
+    case 'browseInstall': return repairBrowseInstall()
     case 'files': return repairFilesSection()
     case 'maintenance': return repairMaintenanceSection()
     case 'browseIndex': return repairBrowseIndexSection(options)

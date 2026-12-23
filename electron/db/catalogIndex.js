@@ -686,8 +686,36 @@ const projectAtlasRow = (row, nowMs) => {
   ]
 }
 
+// Browse and the Library use the same path checks, including external
+// providers that have an install folder but no recorded executable.
+const getInstalledCatalogRecords = async (ids) => {
+  const { mapLibraryVersionRow } = require('./versions')
+  if (!ids) ids = (await dbAll('SELECT DISTINCT record_id FROM versions')).map(row => row.record_id)
+  const installed = new Set()
+  for (let offset = 0; offset < ids.length; offset += 400) {
+    const slice = ids.slice(offset, offset + 400)
+    const rows = await dbAll(
+      `SELECT v.record_id, v.game_path, v.exec_path, v.in_place,
+         EXISTS (SELECT 1 FROM steam_mappings s WHERE s.record_id = v.record_id) AS steam_id,
+         EXISTS (SELECT 1 FROM gog_mappings d WHERE d.record_id = v.record_id) AS gog_id
+       FROM versions v
+       JOIN games g ON g.record_id = v.record_id
+       WHERE v.record_id IN (${slice.map(() => '?').join(', ')})`, slice)
+    for (const row of rows) {
+      if (!installed.has(row.record_id) && mapLibraryVersionRow(row, row).isInstalled) installed.add(row.record_id)
+    }
+    if (offset + 400 < ids.length) await yieldToLoop()
+  }
+  return installed
+}
+
 const insertProjectedRows = async (rows) => {
   if (rows.length === 0) return
+  const linkColumn = CATALOG_INDEX_COLUMNS.indexOf('local_record_id')
+  const flagColumn = CATALOG_INDEX_COLUMNS.indexOf('is_installed')
+  const ids = [...new Set(rows.map(row => row[linkColumn]).filter(id => id != null))]
+  const installed = await getInstalledCatalogRecords(ids)
+  for (const row of rows) row[flagColumn] = Number(installed.has(row[linkColumn]))
   const cols = CATALOG_INDEX_COLUMNS.join(', ')
   const one = `(${CATALOG_INDEX_COLUMNS.map(() => '?').join(', ')})`
   for (let i = 0; i < rows.length; i += 500) {
@@ -1018,9 +1046,10 @@ const refreshCatalogIndexInstallState = async (recordId) => {
          WHERE sm.record_id = ? AND ad.atlas_id IS NOT NULL`, [id, id])
     const atlasIds = rows.map((r) => r.atlas_id).filter((v) => v != null)
     if (atlasIds.length > 0) await refreshCatalogIndexForAtlasIds(atlasIds)
+    const flag = Number((await getInstalledCatalogRecords([id])).has(id))
     const res = await dbRun(
-      `UPDATE catalog_index SET is_installed = 1
-        WHERE local_record_id = ? AND is_installed = 0`, [id])
+      `UPDATE catalog_index SET is_installed = ?
+        WHERE local_record_id = ? AND is_installed != ?`, [flag, id, flag])
     return { updated: (res?.changes || 0) + atlasIds.length }
   } catch (err) {
     console.warn(`catalog_index install-state refresh failed for ${recordId}:`, err.message)
@@ -1041,6 +1070,7 @@ module.exports = {
   CATALOG_INDEX_ADDED_COLUMNS,
   catalogIndexAddColumnStatements,
   getCatalogIndexStatus,
+  getInstalledCatalogRecords,
   markCatalogIndexStale,
   rebuildCatalogIndex,
   isRebuildInFlight,
@@ -1290,7 +1320,7 @@ const buildIndexWhere = (search = {}, filters = {}) => {
   // Unconditional, not a filter flag: a blacklisted title stays hidden no matter
   // which filters or saved filter is active. Mirrored in versions.js from the
   // same builder.
-  parts.push(buildBlacklistExclusionSql('ci', 'ci.is_installed = 1'))
+  parts.push(buildBlacklistExclusionSql('ci', 'ci.local_record_id IS NOT NULL'))
 
   // Generated from ratingCategories.js. This was a second hand-written copy of
   // the same average, and it drifted from the one in versions.js: both still

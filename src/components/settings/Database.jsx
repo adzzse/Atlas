@@ -397,7 +397,7 @@ export default function Database() {
                           {f.detail && <div className="text-xs text-muted mt-0.5">{f.detail}</div>}
                           {f.samples?.length > 0 && (
                             <ul className="mt-1 text-xs text-muted list-disc list-inside space-y-0.5">
-                              {f.samples.map((sample, j) => <li key={j} className="truncate">{sample}</li>)}
+                              {f.samples.map((sample, j) => <li key={j} className="break-words">{sample}</li>)}
                               {f.count > f.samples.length && (
                                 <li className="italic">…and {(f.count - f.samples.length).toLocaleString()} more</li>
                               )}
@@ -429,7 +429,7 @@ export default function Database() {
                               disabled={busy}
                               className="px-3 py-1.5 text-sm bg-accent hover:bg-accentHover text-white rounded-buttonTheme disabled:opacity-50"
                             >
-                              {busy ? 'Working…' : 'Continue'}
+                              {busy ? 'Working…' : sec.id === 'imageCache' ? 'Delete reviewed cache' : 'Continue'}
                             </button>
                             <button
                               onClick={() => setPendingRepair(null)}

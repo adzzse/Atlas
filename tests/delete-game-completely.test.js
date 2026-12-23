@@ -35,6 +35,162 @@ const getDbGet = (sql, params = []) => new Promise((resolve, reject) => {
 })
 
 describe('deleteGameCompletely purges all tables', () => {
+  it('removes untracked downloaded art for the deleted title only', async () => {
+    const dataDir = await openFreshDatabase()
+    await insertGame(1)
+    await insertGame(2, 'Game B')
+
+    const images = path.join(dataDir, 'data', 'images')
+    const deleted = path.join(images, '1')
+    const kept = path.join(images, '2')
+    for (const dir of [deleted, kept]) {
+      fs.mkdirSync(dir, { recursive: true })
+      for (const file of ['banner_f95_mc.webp', 'preview_f95_001_pr.webp']) {
+        fs.writeFileSync(path.join(dir, file), 'cache')
+      }
+    }
+    fs.writeFileSync(path.join(deleted, 'notes.txt'), 'keep')
+
+    expect(await deleteGameCompletely(1, dataDir, false)).toMatchObject({ success: true })
+    expect(fs.readdirSync(deleted)).toEqual(['notes.txt'])
+    expect(fs.readdirSync(kept).sort()).toEqual(['banner_f95_mc.webp', 'preview_f95_001_pr.webp'])
+    expect(await getDbGet('SELECT * FROM games WHERE record_id = 1')).toBeNull()
+  })
+
+  it('audits image folders by library ID and preserves valid image references during repair', async () => {
+    const dataDir = await openFreshDatabase()
+    await insertGame(1)
+    const assetBase = fs.mkdtempSync(path.join(dataDir, 'assets-'))
+    const imagesDir = path.join(assetBase, 'data', 'images')
+    for (const id of ['1', '45', '60']) {
+      fs.mkdirSync(path.join(imagesDir, id), { recursive: true })
+    }
+    const name = 'banner_f95_mc.webp'
+    for (const id of ['1', '45']) {
+      fs.writeFileSync(path.join(imagesDir, id, name), 'art')
+    }
+    fs.writeFileSync(path.join(imagesDir, '1', 'preview_f95_001_pr.webp'), 'art')
+    await new Promise((resolve, reject) => {
+      dbIndex.db.run('INSERT INTO banners (record_id, path, type) VALUES (1, ?, ?)',
+        ['data/images/1/' + name, 'small'], err => err ? reject(err) : resolve())
+    })
+    await new Promise((resolve, reject) => {
+      dbIndex.db.run('INSERT INTO previews (record_id, path) VALUES (1, ?)',
+        ['data/images/1/missing.webp'], err => err ? reject(err) : resolve())
+    })
+
+    const ctx = { imagesDir, getAssetBasePath: () => assetBase }
+    const { sections } = await runClientAudit(ctx)
+    const media = sections.find(section => section.id === 'media')
+    const cache = sections.find(section => section.id === 'imageCache')
+    expect(cache.findings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ label: 'Image files for deleted games', count: 1 }),
+      expect.objectContaining({ label: 'Empty image folders for deleted games', count: 1 }),
+    ]))
+    expect(media.findings).toEqual([
+      expect.objectContaining({ label: 'Preview references with no file on disk', count: 1 }),
+    ])
+    expect(media.count).toBe(1)
+
+    await repairClientAuditSection('media', ctx)
+    expect(await getDbAll('SELECT path FROM banners')).toHaveLength(1)
+    expect(await getDbAll('SELECT path FROM previews')).toHaveLength(0)
+    expect(fs.existsSync(path.join(imagesDir, '45', name))).toBe(true)
+  })
+
+  it('synchronizes Browse install flags while retaining Library state', async () => {
+    const dataDir = await openFreshDatabase()
+    await insertGame(1)
+    await insertGame(2, 'Game B')
+    const installedDir = fs.mkdtempSync(path.join(dataDir, 'installed-'))
+    const missingDir = path.join(dataDir, 'missing')
+    for (const [id, dir, flag] of [[1, missingDir, 1], [2, installedDir, 0]]) {
+      await new Promise((resolve, reject) => {
+        dbIndex.db.run("INSERT INTO versions (record_id, version, game_path) VALUES (?, '1', ?)",
+          [id, dir], err => err ? reject(err) : resolve())
+      })
+      await new Promise((resolve, reject) => {
+        dbIndex.db.run("INSERT INTO catalog_index (catalog_key, record_id, source, local_record_id, is_installed) VALUES (?, ?, 'atlas', ?, ?)",
+          ['atlas:' + id, 'catalog:' + id, id, flag], err => err ? reject(err) : resolve())
+      })
+    }
+    await new Promise((resolve, reject) => {
+      dbIndex.db.run("UPDATE games SET playstate = 'finished' WHERE record_id = 1", err => err ? reject(err) : resolve())
+    })
+
+    const report = await runClientAudit()
+    expect(report.sections.find(section => section.id === 'browseInstall')).toMatchObject({ count: 2, repairable: true })
+    await repairClientAuditSection('browseInstall')
+    expect(await getDbAll('SELECT local_record_id, is_installed FROM catalog_index ORDER BY local_record_id')).toEqual([
+      { local_record_id: 1, is_installed: 0 }, { local_record_id: 2, is_installed: 1 },
+    ])
+    expect(await getDbGet('SELECT playstate FROM games WHERE record_id = 1')).toEqual({ playstate: 'finished' })
+    expect(await getDbGet('SELECT game_path FROM versions WHERE record_id = 1')).toEqual({ game_path: missingDir })
+
+    for (const id of [1, 2]) {
+      await new Promise((resolve, reject) => {
+        dbIndex.db.run('INSERT INTO atlas_data (atlas_id, title) VALUES (?, ?)',
+          [id, 'Catalog ' + id], err => err ? reject(err) : resolve())
+      })
+      await new Promise((resolve, reject) => {
+        dbIndex.db.run('INSERT INTO atlas_mappings (record_id, atlas_id) VALUES (?, ?)',
+          [id, id], err => err ? reject(err) : resolve())
+      })
+    }
+    const { rebuildCatalogIndex, markCatalogIndexStale } = require('../electron/db/catalogIndex.js')
+    const { getCatalogGames } = require('../electron/db/versions.js')
+    await rebuildCatalogIndex()
+    const options = { filters: { installState: 'uninstalled' }, includeTotal: true }
+    for (const expected of ['indexed', 'fallback']) {
+      if (expected === 'fallback') await markCatalogIndexStale('test the legacy catalog query')
+      const browse = await getCatalogGames(dataDir, false, options)
+      expect(browse.total).toBe(1)
+      expect(browse.games).toMatchObject([{ local_record_id: 1, hasInstalledVersion: false }])
+    }
+  })
+
+  it('reports staged deletion leftovers and identifies save files', async () => {
+    const dataDir = await openFreshDatabase()
+    const library = fs.mkdtempSync(path.join(dataDir, 'library-'))
+    const staged = path.join(library, 'Creator', 'Title', '.__atlas_trash__v1.abcd')
+    fs.mkdirSync(staged, { recursive: true })
+    const save = path.join(staged, 'slot1.sav')
+    fs.writeFileSync(save, 'saved game')
+    fs.writeFileSync(path.join(staged, 'game.exe'), 'game')
+    const report = await runClientAudit({ appConfig: { Library: { gameFolder: library } } })
+    const finding = report.sections.find(section => section.id === 'files').findings
+      .find(entry => entry.label === 'Folders left by incomplete deletions')
+    expect(finding).toMatchObject({ count: 1 })
+    expect(finding.samples[0]).toContain(staged)
+    expect(finding.samples[0]).toContain('slot1.sav')
+    expect(fs.existsSync(save)).toBe(true)
+  })
+
+  it('cleans only reviewed cache entries and rechecks Library IDs after confirmation', async () => {
+    const dataDir = await openFreshDatabase()
+    const imagesDir = path.join(dataDir, 'cache')
+    const banner = 'banner_f95_mc.webp'
+    for (const id of ['45', '47', '48', '60']) fs.mkdirSync(path.join(imagesDir, id), { recursive: true })
+    for (const id of ['45', '47', '48']) fs.writeFileSync(path.join(imagesDir, id, banner), 'cached art')
+    const ctx = { imagesDir }
+    const report = await runClientAudit(ctx)
+    const cache = report.sections.find(section => section.id === 'imageCache')
+    expect(cache.willChange.join(' ')).toContain('ID 45')
+    expect(cache.willChange.join(' ')).toContain('10 B')
+
+    await expect(repairClientAuditSection('imageCache', { imagesDir })).rejects.toThrow('review the cache')
+    await insertGame(45, 'Reused ID')
+    fs.writeFileSync(path.join(imagesDir, '47', 'preview_f95_002_pr.webp'), 'new image')
+    fs.writeFileSync(path.join(imagesDir, '48', banner), 'replacement art')
+    await repairClientAuditSection('imageCache', ctx)
+
+    expect(fs.existsSync(path.join(imagesDir, '45', banner))).toBe(true)
+    expect(fs.existsSync(path.join(imagesDir, '47', banner))).toBe(false)
+    expect(fs.existsSync(path.join(imagesDir, '47', 'preview_f95_002_pr.webp'))).toBe(true)
+    expect(fs.existsSync(path.join(imagesDir, '48', banner))).toBe(true)
+    expect(fs.existsSync(path.join(imagesDir, '60'))).toBe(false)
+  })
+
   it('removes rows from the five previously-missed tables', async () => {
     const dataDir = await openFreshDatabase()
     await insertGame(1)
