@@ -135,12 +135,7 @@ export default function MediaTab({
 
   useEffect(() => {
     if (typeof window.electronAPI.onCustomMediaProgress !== 'function') return
-    window.electronAPI.onCustomMediaProgress(handleMediaProgress)
-    return () => {
-      if (typeof window.electronAPI.removeCustomMediaProgressListener === 'function') {
-        window.electronAPI.removeCustomMediaProgressListener(handleMediaProgress)
-      }
-    }
+    return window.electronAPI.onCustomMediaProgress(handleMediaProgress)
   }, [handleMediaProgress])
 
   const handleDragStart = (e, index) => {

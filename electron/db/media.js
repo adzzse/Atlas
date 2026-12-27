@@ -4,14 +4,18 @@ const path = require('path')
 const fs = require('fs')
 const fsPromises = fs.promises
 const axios = require('axios')
-const sharp = require('sharp')
 const dbModule = require('./index')
+// Carries the project URL so a site operator seeing this traffic can find out
+// what it is. Derived from package.json's publish config (see config/appRepo.js)
+// rather than written out, so it follows the repo when the project changes hands.
+const { userAgent: ATLAS_USER_AGENT } = require('../config/appRepo')
+const { getSteamPreviewAppIds } = require('./steam')
 const getDb = () => dbModule.db
-const { toLocalAssetPath, getAssetBasePath, normalizePath, normalizeMediaStorageMode,
-        remoteBannerExpression, buildBannerJoinClauses, buildBannerSelectFields } = require('./helpers')
-const { deletePathWithElevationFallback } = require('../deleteUtils')
+const { toLocalAssetPath, getAssetBasePath, normalizePath } = require('./helpers')
+const { deletePathWithElevationFallback, isPathInside } = require('../deleteUtils')
+const { fileURLToPath } = require('node:url')
 const { isLcMediaUrl, shouldWithholdLcMediaForLcId, shouldWithholdLcMediaForRecord } = require('./gamesPlusGate')
-const { normalizeSourceOrder, parseExternalIds, resolveSteamAppId, sourceFromRemoteUrl, previewTwinKey } = require('./mediaSources')
+const { normalizeSourceOrder, parseExternalIds, resolveSteamAppId, sourceFromRemoteUrl, previewTwinKey, orderF95Artwork } = require('./mediaSources')
 
 function normalizeVersionName(value, fallback = "Unknown") {
   const normalized = String(value ?? "").trim();
@@ -209,8 +213,7 @@ const insertPreviewSortRow = (recordId, identifier, position) => {
 };
 
 // Resolve an F95 id for a record, either from a direct f95_zone_mappings row or
-// via the record's atlas mapping. Mirrors getLewdCornerIDbyRecord so the media
-// refresh can gate F95 work on "does this source even have an id?".
+// via the record's atlas mapping. Mirrors getLewdCornerIDbyRecord.
 const getF95IDbyRecord = (recordId) => {
   return new Promise((resolve, reject) => {
     getDb().get(
@@ -272,14 +275,6 @@ const upsertMediaSourceCache = ({ recordId, originalUrl, etag = null, lastModifi
 
 const isRemoteHttpUrl = (value) => /^https?:\/\//i.test(String(value || "").trim());
 
-const addRemotePreviewUrl = (target, seen, value) => {
-  const url = String(value || "").trim();
-  if (!isRemoteHttpUrl(url) || seen.has(url)) return false;
-  seen.add(url);
-  target.push(url);
-  return true;
-};
-
 const parsePreviewList = (value) => {
   const raw = String(value || "").trim();
   if (!raw) return [];
@@ -340,7 +335,7 @@ const fetchSteamStoreAssetUrls = async (steamId) => {
       {
         timeout: 15000,
         headers: {
-          "User-Agent": "Atlas/1.0 (+https://github.com/towerwatchman/Atlas)",
+          "User-Agent": ATLAS_USER_AGENT,
           Accept: "application/json,*/*;q=0.8",
         },
       },
@@ -362,7 +357,10 @@ const fetchSteamStoreAssetUrls = async (steamId) => {
       header: pick("header", "library_header"),
       hero: pick("library_hero_2x", "library_hero"),
       cover: pick("library_capsule_2x", "library_capsule"),
-      logo: pick("logo_2x", "logo"),
+      // library_logo(_2x) is Steam's current key, with a hashed path. Reading
+      // only logo(_2x) fell through to the flat logo.png, a 404 for newer apps
+      // (#275). Same order as steamscanner.js.
+      logo: pick("library_logo_2x", "library_logo", "logo_2x", "logo"),
     };
   } catch (err) {
     console.warn(`Unable to resolve Steam store assets for ${appid}:`, err?.message || err);
@@ -396,12 +394,52 @@ const selectPreviewUrlsBySource = (entries, rawOrder) => {
 };
 
 const isSteamCapsuleLike = (url) => /library_600x900|library_capsule/i.test(String(url || ""));
+// A stored ".../apps/<id>/logo.png" is the flat convention guess, not an
+// address Steam handed out, and it 404s for newer apps whose logo lives under
+// a hashed path (#275). A logo from GetItems outranks it; any other stored
+// logo keeps priority, as before.
+const pickSteamLogoUrl = (storedLogo, apiLogo, steamId) => {
+  const storedIsGuess = /\/steam\/apps\/\d+\/logo\.png(?:[?#]|$)/i.test(String(storedLogo || ""));
+  const preferred = storedIsGuess ? (apiLogo || storedLogo) : (storedLogo || apiLogo);
+  return preferred || steamCdnAsset(steamId, "logo.png");
+};
+
 const isResolvedSteamAssetUrl = (url) => {
   const value = String(url || "");
   return value && !/\$\{?FILENAME\}?|\$\{?filename\}?/i.test(value);
 };
 
-const getAllDownloadableAssetUrlsForRecord = (recordId, options = {}) => {
+// These artwork lookups use the catalog row for an explicit F95 thread
+// first, exactly as bulk repair does. Otherwise use the Atlas-linked F95 row.
+const catalogF95Join = `LEFT JOIN f95_zone_data ON f95_zone_data.f95_id = COALESCE(
+  (SELECT f95_id FROM f95_zone_mappings JOIN f95_zone_data USING (f95_id) WHERE record_id = games.record_id),
+  (SELECT MIN(f95_id) FROM f95_zone_data WHERE atlas_id = atlas_mappings.atlas_id)
+)`
+
+// Shared catalog matching fragments. Callers supply only literal SQL columns;
+// screenshot downloads, streamed previews and trailers retain their own
+// linkage rules (notably the corrected explicit mapping guard).
+const steamExternalIdsMatch = (column, includeArray = false) => `
+  atlas_data.external_ids LIKE '%"steam_appid":"' || ${column} || '"%'
+  OR atlas_data.external_ids LIKE '%"steam_appid": "' || ${column} || '"%'
+  OR atlas_data.external_ids LIKE '%"steam_id":"' || ${column} || '"%'
+  OR atlas_data.external_ids LIKE '%"steam_id": "' || ${column} || '"%'
+  ${includeArray ? `OR atlas_data.external_ids LIKE '%"steam_appids"%"' || ${column} || '"%'` : ''}
+`;
+
+const steamScreenCatalogMatch = (includeArray = false) => `(steam_mappings.steam_id IS NULL AND (
+  screen_steam_data.atlas_id = atlas_mappings.atlas_id
+  OR ${steamExternalIdsMatch('steam_screens.steam_id', includeArray)}
+))`;
+
+// Trailer lookup intentionally keeps its broader linkage, unlike screenshots.
+const steamMovieMatch = `steam_movies.steam_id = steam_mappings.steam_id
+  OR movie_steam_data.atlas_id = atlas_mappings.atlas_id
+  OR ${steamExternalIdsMatch('steam_movies.steam_id', true)}
+  OR steam_movies.steam_id IN (SELECT v.source_app_id FROM versions v WHERE v.record_id = games.record_id AND v.source = 'steam')`;
+
+const getAllDownloadableAssetUrlsForRecord = async (recordId, options = {}) => {
+  const steamIds = await getSteamPreviewAppIds(recordId)
   return new Promise((resolve, reject) => {
     const includeVideos = options.downloadVideos === true;
     const isVideo = (url) => /\.(mp4|webm|m4v|mpd)(\?|#|$)/i.test(String(url || ""));
@@ -428,7 +466,7 @@ const getAllDownloadableAssetUrlsForRecord = (recordId, options = {}) => {
        FROM games
        LEFT JOIN atlas_mappings ON games.record_id = atlas_mappings.record_id
        LEFT JOIN atlas_data ON atlas_mappings.atlas_id = atlas_data.atlas_id
-       LEFT JOIN f95_zone_data ON atlas_mappings.atlas_id = f95_zone_data.atlas_id
+       ${catalogF95Join}
        LEFT JOIN lewdcorner_data ON atlas_mappings.atlas_id = lewdcorner_data.atlas_id
        LEFT JOIN steam_mappings ON games.record_id = steam_mappings.record_id
        LEFT JOIN steam_data ON steam_mappings.steam_id = steam_data.steam_id
@@ -476,7 +514,7 @@ const getAllDownloadableAssetUrlsForRecord = (recordId, options = {}) => {
         add("steam", "steam_header", rowSteamHeader || steamAssets.header || steamCdnAsset(steamId, "header.jpg"), "steam_header", "banner");
         add("steam", "steam_hero", rowSteamHero || steamAssets.hero || steamCdnAsset(steamId, "library_hero.jpg"), "steam_hero");
         add("steam", "steam_cover", steamCoverUrl || steamCdnAsset(steamId, "library_600x900.jpg"), "steam_cover");
-        add("steam", "steam_logo", steamLogoUrl || steamAssets.logo || steamCdnAsset(steamId, "logo.png"), "steam_logo");
+        add("steam", "steam_logo", pickSteamLogoUrl(steamLogoUrl, steamAssets.logo, steamId), "steam_logo");
 
         parseAssetList(row.atlas_legacy_previews).forEach((url, index) =>
           add("atlas", "atlas_preview", url, `atlas_preview_${String(index + 1).padStart(3, "0")}`, "preview"));
@@ -493,12 +531,10 @@ const getAllDownloadableAssetUrlsForRecord = (recordId, options = {}) => {
            LEFT JOIN steam_mappings ON games.record_id = steam_mappings.record_id
            LEFT JOIN atlas_mappings ON games.record_id = atlas_mappings.record_id
            LEFT JOIN atlas_data ON atlas_mappings.atlas_id = atlas_data.atlas_id
-           WHERE steam_screens.steam_id = steam_mappings.steam_id
-              OR screen_steam_data.atlas_id = atlas_mappings.atlas_id
-              OR atlas_data.external_ids LIKE '%"steam_appid":"' || steam_screens.steam_id || '"%'
-              OR atlas_data.external_ids LIKE '%"steam_appid": "' || steam_screens.steam_id || '"%'
-              OR atlas_data.external_ids LIKE '%"steam_id":"' || steam_screens.steam_id || '"%'
-              OR atlas_data.external_ids LIKE '%"steam_id": "' || steam_screens.steam_id || '"%'
+           WHERE steam_screens.steam_id IN (SELECT value FROM json_each(?))
+              OR steam_screens.steam_id = steam_mappings.steam_id
+              -- A corrected local Steam mapping takes precedence over stale catalog links.
+              OR ${steamScreenCatalogMatch()}
            UNION ALL
            SELECT 'atlas_preview' AS asset_type, preview_url AS url
            FROM atlas_previews
@@ -506,11 +542,12 @@ const getAllDownloadableAssetUrlsForRecord = (recordId, options = {}) => {
            WHERE atlas_mappings.record_id = ?
            UNION ALL
            SELECT 'f95_preview' AS asset_type, screen_url AS url
-           FROM f95_zone_screens
-           JOIN f95_zone_data ON f95_zone_screens.f95_id = f95_zone_data.f95_id
-           JOIN atlas_mappings ON f95_zone_data.atlas_id = atlas_mappings.atlas_id
-           WHERE atlas_mappings.record_id = ?`,
-          [recordId, recordId, recordId],
+           FROM games
+           LEFT JOIN atlas_mappings ON games.record_id = atlas_mappings.record_id
+           ${catalogF95Join}
+           JOIN f95_zone_screens USING (f95_id)
+           WHERE games.record_id = ?`,
+          [recordId, JSON.stringify(steamIds), recordId, recordId],
           (assetErr, rows) => {
             if (assetErr) {
               reject(assetErr);
@@ -709,6 +746,7 @@ const getSteamBrowseMediaForAppId = (appId) => {
 };
 
 const getRemotePreviewUrls = async (recordId, options = {}) => {
+  const steamIds = await getSteamPreviewAppIds(recordId)
   const withholdLc = await shouldWithholdLcMediaForRecord(recordId)
   return new Promise((resolve, reject) => {
     // When sourceAppId is provided (the appid of the currently-selected Steam
@@ -728,22 +766,14 @@ const getRemotePreviewUrls = async (recordId, options = {}) => {
         LEFT JOIN steam_mappings ON games.record_id = steam_mappings.record_id
         LEFT JOIN atlas_mappings ON games.record_id = atlas_mappings.record_id
         LEFT JOIN atlas_data ON atlas_mappings.atlas_id = atlas_data.atlas_id
-        WHERE steam_movies.steam_id = steam_mappings.steam_id
-           OR movie_steam_data.atlas_id = atlas_mappings.atlas_id
-           OR atlas_data.external_ids LIKE '%"steam_appid":"' || steam_movies.steam_id || '"%'
-           OR atlas_data.external_ids LIKE '%"steam_appid": "' || steam_movies.steam_id || '"%'
-           OR atlas_data.external_ids LIKE '%"steam_id":"' || steam_movies.steam_id || '"%'
-           OR atlas_data.external_ids LIKE '%"steam_id": "' || steam_movies.steam_id || '"%'
-           OR atlas_data.external_ids LIKE '%"steam_appids"%"' || steam_movies.steam_id || '"%'
-           -- Seasons fetched on demand have atlas_id NULL and may be missing
-           -- from external_ids, so link them through their version rows instead.
-           OR steam_movies.steam_id IN (SELECT v.source_app_id FROM versions v WHERE v.record_id = games.record_id AND v.source = 'steam')
+        WHERE ${steamMovieMatch}
         UNION
          SELECT 'f95' AS source, f95_zone_screens.screen_url AS url, 1 AS sort_order, NULL AS steam_ref
-        FROM f95_zone_screens
-        JOIN f95_zone_data ON f95_zone_screens.f95_id = f95_zone_data.f95_id
-        JOIN atlas_mappings ON f95_zone_data.atlas_id = atlas_mappings.atlas_id
-        WHERE atlas_mappings.record_id = ?
+        FROM games
+        LEFT JOIN atlas_mappings ON games.record_id = atlas_mappings.record_id
+        ${catalogF95Join}
+        JOIN f95_zone_screens USING (f95_id)
+        WHERE games.record_id = ?
         UNION
          SELECT 'lewdcorner' AS source, NULL AS url, 1 AS sort_order, NULL AS steam_ref
         FROM lewdcorner_mappings
@@ -762,12 +792,10 @@ const getRemotePreviewUrls = async (recordId, options = {}) => {
         LEFT JOIN atlas_mappings ON games.record_id = atlas_mappings.record_id
         LEFT JOIN atlas_data ON atlas_mappings.atlas_id = atlas_data.atlas_id
         WHERE steam_screens.steam_id = steam_mappings.steam_id
-           OR screen_steam_data.atlas_id = atlas_mappings.atlas_id
-           OR atlas_data.external_ids LIKE '%"steam_appid":"' || steam_screens.steam_id || '"%'
-           OR atlas_data.external_ids LIKE '%"steam_appid": "' || steam_screens.steam_id || '"%'
-           OR atlas_data.external_ids LIKE '%"steam_id":"' || steam_screens.steam_id || '"%'
-           OR atlas_data.external_ids LIKE '%"steam_id": "' || steam_screens.steam_id || '"%'
-           OR atlas_data.external_ids LIKE '%"steam_appids"%"' || steam_screens.steam_id || '"%'
+           OR steam_screens.steam_id IN (SELECT value FROM json_each(?))
+           OR (? AND screen_steam_data.atlas_id = atlas_mappings.atlas_id)
+           -- A corrected local Steam mapping takes precedence over stale catalog links.
+           OR ${steamScreenCatalogMatch(true)}
            -- Same version-row linkage as above.
            OR steam_screens.steam_id IN (SELECT v.source_app_id FROM versions v WHERE v.record_id = games.record_id AND v.source = 'steam')
         UNION
@@ -799,7 +827,7 @@ const getRemotePreviewUrls = async (recordId, options = {}) => {
       ORDER BY sort_order
     `;
 
-    getDb().all(query, [recordId, recordId, recordId, recordId, recordId, recordId, recordId], (err, rows) => {
+    getDb().all(query, [recordId, recordId, recordId, recordId, recordId, JSON.stringify(steamIds), options.includeCatalogSeasons ? 1 : 0, recordId, recordId], (err, rows) => {
       if (err) {
         reject(err);
         return;
@@ -822,7 +850,7 @@ const getRemotePreviewUrls = async (recordId, options = {}) => {
         `SELECT f95_zone_data.screens AS f95_screens, lewdcorner_data.screens AS lewdcorner_screens
          FROM games
          LEFT JOIN atlas_mappings ON games.record_id = atlas_mappings.record_id
-         LEFT JOIN f95_zone_data ON f95_zone_data.atlas_id = atlas_mappings.atlas_id
+         ${catalogF95Join}
          LEFT JOIN lewdcorner_mappings ON games.record_id = lewdcorner_mappings.record_id
          LEFT JOIN lewdcorner_data ON lewdcorner_data.lc_id = lewdcorner_mappings.lc_id
            OR (lewdcorner_mappings.lc_id IS NULL AND lewdcorner_data.atlas_id = atlas_mappings.atlas_id)
@@ -886,6 +914,16 @@ const resolveLocalPreview = async (row, appPath, isDev) => {
   };
 };
 
+// Before remote_url was stored, the downloader named each screenshot by source
+// and one-based gallery position. Use that slot only for display: it is not a
+// durable URL mapping, and a season-filtered list has different positions.
+const legacyPreviewSlot = (filePath) => {
+  const match = /^preview_(steam|f95|lewdcorner|gog|atlas)_(\d+)_(?:pr|animated)\.(?:webp|avif|gif|png|jpe?g)$/i.exec(
+    path.basename(normalizePath(filePath || ""))
+  );
+  return match && { source: match[1].toLowerCase(), index: Number(match[2]) - 1 };
+};
+
 // Sorts screenshot items by user-defined preview_sort position. Items that HAVE
 // a preview_sort row lead, ordered by their stored position (created_at breaks
 // ties). Items WITHOUT a preview_sort row keep their natural (array) order and
@@ -916,7 +954,7 @@ const getPreviews = async (recordId, appPath, isDev, mediaStorageMode = "stream"
     : null;
   try {
     // Fetch sort order, local rows, and remote URLs in parallel.
-    const [sortRows, localRows, remoteAll] = await Promise.all([
+    const [sortRows, localRows, remoteAll, [f95Order]] = await Promise.all([
       dbAll(
         `SELECT identifier, position, created_at FROM preview_sort WHERE record_id = ?`,
         [recordId],
@@ -927,8 +965,11 @@ const getPreviews = async (recordId, appPath, isDev, mediaStorageMode = "stream"
       ),
       getRemotePreviewUrls(recordId, {
         sourceOrder: mediaStorageMode?.sourceOrder,
+        // The viewer can browse related seasons without downloading their screenshots.
+        includeCatalogSeasons: true,
         sourceAppId,
       }),
+      dbAll(`SELECT groups_json FROM f95_artwork_order WHERE record_key = ?`, [String(recordId)]).catch(() => []),
     ]);
 
     // Load persisted user sort order into Maps keyed by stable identifier.
@@ -955,6 +996,8 @@ const getPreviews = async (recordId, appPath, isDev, mediaStorageMode = "stream"
     // them by key instead of exact string. Disk copy wins; videos exempt.
     // Rows still resolve to one item each (missing disk file falls back to
     // remote_url) enriched with source/location before dedupe.
+    const remoteScreens = remoteAll.filter(url => !isPreviewVideo(url));
+    const downloadMode = (mediaStorageMode?.mode ?? mediaStorageMode) === "download";
     const localItems = [];
     const seen = new Set();
     const seenTwinKeys = new Set();
@@ -962,7 +1005,12 @@ const getPreviews = async (recordId, appPath, isDev, mediaStorageMode = "stream"
       const item = await resolveLocalPreview(row, appPath, isDev);
       if (!item) continue;
       const isCustom = row.is_custom === 1 || row.is_custom === true;
-      const source = isCustom ? "custom" : sourceFromRemoteUrl(row.remote_url) || "atlas";
+      const slot = !isCustom && !row.remote_url && item.type === "image" && legacyPreviewSlot(row.path);
+      const source = isCustom ? "custom" : sourceFromRemoteUrl(row.remote_url) || slot?.source || "atlas";
+      if (downloadMode && slot && !sourceAppId) {
+        const candidate = remoteScreens[slot.index];
+        if (candidate && sourceFromRemoteUrl(candidate) === slot.source) seen.add(candidate);
+      }
       // Season scope for disk rows: a downloaded file's name carries no
       // identity, so its season is recovered from the appid embedded in its
       // stored remote_url. When a Steam season is selected, another season's
@@ -985,9 +1033,9 @@ const getPreviews = async (recordId, appPath, isDev, mediaStorageMode = "stream"
     }
 
     // Remote screenshots with no local twin, by URL or content key.
-    const uniqueRemoteScreenshots = remoteAll
+    const uniqueRemoteScreenshots = remoteScreens
       .filter((u) => {
-        if (isPreviewVideo(u) || seen.has(u)) return false;
+        if (seen.has(u)) return false;
         const key = previewTwinKey(u);
         if (key) {
           if (seenTwinKeys.has(key)) return false;
@@ -1009,7 +1057,7 @@ const getPreviews = async (recordId, appPath, isDev, mediaStorageMode = "stream"
       ...uniqueRemoteScreenshots,
     ];
 
-    const sortedScreenshots = applyCustomSort(allScreenshots, sortMap, createdAtMap);
+    const sortedScreenshots = applyCustomSort(orderF95Artwork(allScreenshots, f95Order?.groups_json), sortMap, createdAtMap);
 
     const built = [
       ...remoteTrailers,
@@ -1100,7 +1148,7 @@ const getRemoteBannerUrl = async (recordId, options = {}) => {
        FROM games
        LEFT JOIN atlas_mappings ON games.record_id = atlas_mappings.record_id
        LEFT JOIN atlas_data ON atlas_mappings.atlas_id = atlas_data.atlas_id
-       LEFT JOIN f95_zone_data ON atlas_mappings.atlas_id = f95_zone_data.atlas_id
+       ${catalogF95Join}
        LEFT JOIN lewdcorner_mappings ON games.record_id = lewdcorner_mappings.record_id
        LEFT JOIN lewdcorner_data ON lewdcorner_data.lc_id = lewdcorner_mappings.lc_id
          OR (lewdcorner_mappings.lc_id IS NULL AND lewdcorner_data.atlas_id = atlas_mappings.atlas_id)
@@ -1201,6 +1249,112 @@ const getBanner = (recordId, appPath, isDev, type, mediaStorageMode = "stream") 
     );
   });
 };
+
+// A full game delete removes all three sets of rows in one transaction.
+// Capture their filenames first, without touching the filesystem until commit.
+const collectGameMedia = (recordId) => dbAll(
+  `SELECT path FROM banners WHERE record_id = ?
+   UNION SELECT path FROM previews WHERE record_id = ? AND is_custom = 0
+   UNION SELECT path FROM media_assets WHERE record_id = ?`,
+  [recordId, recordId, recordId],
+)
+
+function localMediaFile(base, value) {
+  let raw = String(value || '')
+  if (/^https?:/i.test(raw) || !raw) return null
+  if (raw.startsWith('file://')) {
+    try { raw = fileURLToPath(raw) } catch { raw = raw.replace(/^file:\/\//, '') }
+  }
+  return path.resolve(base, normalizePath(raw))
+}
+
+function recordArtworkFolder(base, recordId) {
+  if (!/^[1-9]\d*$/.test(String(recordId))) throw new Error('Invalid artwork folder ID')
+  return path.resolve(base, 'data', 'images', String(recordId))
+}
+
+// Optional whole-folder cleanup is separate from the normal tracked-file delete.
+// Leave everything in the folder if another title refers to any part of it.
+const cleanupGameArtworkFolder = async (recordId, appPath, isDev) => {
+  const base = getAssetBasePath(appPath, isDev)
+  const root = path.resolve(base, 'data', 'images')
+  const folder = recordArtworkFolder(base, recordId)
+  const verify = async () => {
+    if ((await dbAll('SELECT 1 FROM games WHERE record_id = ?', [recordId])).length) {
+      throw new Error('The title ID is still in use')
+    }
+    const refs = await dbAll('SELECT path FROM banners UNION SELECT path FROM previews UNION SELECT path FROM media_assets')
+    if (refs.some(row => {
+      const file = localMediaFile(base, row.path)
+      return file && isPathInside(folder, file)
+    })) throw new Error('Another title still references artwork in this folder')
+    const stat = await fsPromises.lstat(folder)
+    const realRoot = await fsPromises.realpath(root)
+    if (!stat.isDirectory() || stat.isSymbolicLink() ||
+        path.relative(realRoot, await fsPromises.realpath(folder)) !== String(recordId)) {
+      throw new Error('The artwork directory is not a regular title folder')
+    }
+    // Never recurse into a symlink/junction, a mounted filesystem or special file.
+    const checkTree = async (dir) => {
+      for (const entry of await fsPromises.readdir(dir, { withFileTypes: true })) {
+        const child = path.join(dir, entry.name)
+        const info = await fsPromises.lstat(child)
+        if (info.isSymbolicLink() || info.dev !== stat.dev || (!info.isDirectory() && !info.isFile())) {
+          throw new Error('Artwork folder contains a linked or special filesystem entry')
+        }
+        if (info.isDirectory()) await checkTree(child)
+      }
+    }
+    await checkTree(folder)
+  }
+  // An absent directory is already clean, but do not hide permission errors.
+  try { await fsPromises.lstat(folder) } catch (err) {
+    if (err.code === 'ENOENT') return
+    throw err
+  }
+  const result = await deletePathWithElevationFallback(folder, {
+    containmentRoot: root,
+    recursive: true,
+    force: true,
+    description: 'Delete title artwork folder',
+    allowElevatedRetry: false,
+    validatePath: verify,
+  })
+  if (!result.success) throw new Error(result.error || 'Could not remove the artwork folder')
+}
+
+// A second title may share a cached file. Recheck references after commit and
+// never run a second record-based DELETE here as the id could be reused.
+const cleanupGameMedia = async (files, appPath, isDev, { skipArtworkRecordId = null } = {}) => {
+  const base = getAssetBasePath(appPath, isDev)
+  const skipFolder = skipArtworkRecordId === null ? null : recordArtworkFolder(base, skipArtworkRecordId)
+  const errors = []
+  for (const row of files) {
+    const raw = String(row.path || '').replace(/^file:\/\//, '')
+    if (!raw) continue
+    try {
+      const file = localMediaFile(base, row.path)
+      if (!file || (skipFolder && isPathInside(skipFolder, file))) continue
+      const refs = await dbAll(
+        `SELECT 1 FROM banners WHERE path = ?
+         UNION ALL SELECT 1 FROM previews WHERE path = ?
+         UNION ALL SELECT 1 FROM media_assets WHERE path = ? LIMIT 1`,
+        [row.path, row.path, row.path],
+      )
+      if (refs.length) continue
+      if (!fs.existsSync(file)) continue
+      await deletePathWithElevationFallback(file, {
+        containmentRoot: path.resolve(base, 'data', 'images'),
+        description: 'Delete game media',
+        recursive: false,
+        force: true,
+      })
+    } catch (err) {
+      errors.push(err.message)
+    }
+  }
+  if (errors.length) throw new Error(errors.join('; '))
+}
 
 // Removes a record's cached banner files from disk, banners table rows, and
 // any media_assets rows whose asset_type contains "banner" (e.g. steam_header,
@@ -1574,14 +1728,7 @@ const getSteamMovieThumbnails = (recordId, sourceAppId = null) => {
       LEFT JOIN steam_mappings ON games.record_id = steam_mappings.record_id
       LEFT JOIN atlas_mappings ON games.record_id = atlas_mappings.record_id
       LEFT JOIN atlas_data ON atlas_mappings.atlas_id = atlas_data.atlas_id
-      WHERE steam_movies.steam_id = steam_mappings.steam_id
-         OR movie_steam_data.atlas_id = atlas_mappings.atlas_id
-         OR atlas_data.external_ids LIKE '%"steam_appid":"' || steam_movies.steam_id || '"%'
-         OR atlas_data.external_ids LIKE '%"steam_appid": "' || steam_movies.steam_id || '"%'
-         OR atlas_data.external_ids LIKE '%"steam_id":"' || steam_movies.steam_id || '"%'
-         OR atlas_data.external_ids LIKE '%"steam_id": "' || steam_movies.steam_id || '"%'
-         OR atlas_data.external_ids LIKE '%"steam_appids"%"' || steam_movies.steam_id || '"%'
-         OR steam_movies.steam_id IN (SELECT v.source_app_id FROM versions v WHERE v.record_id = games.record_id AND v.source = 'steam')
+      WHERE ${steamMovieMatch}
     `;
     getDb().all(query, [recordId], (err, rows) => {
       if (err) {
@@ -1622,6 +1769,9 @@ module.exports = {
   getBanners,
   getRemoteBannerUrl,
   getBanner,
+  collectGameMedia,
+  cleanupGameMedia,
+  cleanupGameArtworkFolder,
   deleteBanner,
   deletePreviews,
   deleteCustomPreviews,
@@ -1630,3 +1780,5 @@ module.exports = {
   getMediaSourceCache,
   upsertMediaSourceCache,
 }
+
+module.exports.__testables = { fetchSteamStoreAssetUrls, pickSteamLogoUrl }

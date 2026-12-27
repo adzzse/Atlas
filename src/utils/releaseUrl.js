@@ -1,4 +1,5 @@
 import { LINKS } from './links.js'
+import { APP_REPO_URL } from './appRepo.js'
 
 /**
  * The GitHub release page for a given app version.
@@ -16,6 +17,6 @@ import { LINKS } from './links.js'
 export function releaseUrlFor(version) {
   const tag = String(version ?? '').trim().replace(/^v+/i, '')
   // Build identity, not the currently selected feed, owns the release notes.
-  const repo = tag.includes('-fork.') ? 'https://github.com/adzzse/Atlas' : LINKS.github
+  const repo = tag.includes('-fork.') ? APP_REPO_URL : LINKS.github
   return `${repo}/releases/tag/v${tag}`
 }

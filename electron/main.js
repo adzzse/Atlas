@@ -1,6 +1,7 @@
 'use strict'
 
-const { app, BrowserWindow, ipcMain, dialog, shell, Menu, screen, session, protocol, desktopCapturer } = require('electron')
+const { writeConfigAtomic } = require('./config/writeConfigAtomic')
+const { app, BrowserWindow, ipcMain, dialog, shell, screen, session, protocol } = require('electron')
 const path = require('path')
 const { createMainWindowTray } = require('./mainWindowTray')
 
@@ -18,16 +19,13 @@ protocol.registerSchemesAsPrivileged([
 function mediaContentType(filePath) {
   switch (path.extname(filePath).toLowerCase()) {
     case '.webp': return 'image/webp'
+    case '.jfif':
     case '.jpg':
     case '.jpeg': return 'image/jpeg'
     case '.png': return 'image/png'
     case '.gif': return 'image/gif'
     case '.avif': return 'image/avif'
-    case '.svg': return 'image/svg+xml'
     case '.bmp': return 'image/bmp'
-    case '.mp4': return 'video/mp4'
-    case '.webm': return 'video/webm'
-    case '.m4v': return 'video/x-m4v'
     default: return 'application/octet-stream'
   }
 }
@@ -50,21 +48,17 @@ try {
   }
 }
 const fsp = require('fs').promises
-const sharp = require('sharp')
-const axios = require('axios')
 const { autoUpdater } = require('electron-updater')
-const { spawn } = require('child_process')
-const { Worker } = require('worker_threads')
+const { PlatformUpdateProvider } = require('./update/platformUpdateProvider')
 const ini = require('ini')
-const cp = require('child_process')
 
 const { isNewerVersion } = require('./utils/versionUtils')
-const { normalizeUpdateError } = require('./utils/updateErrors')
+const { normalizeUpdateError, windowsUpdateBridgeError } = require('./utils/updateErrors')
 const { fetchNightlyNotice } = require('./utils/upstreamNightly')
 const { ensureSevenZipConfigured } = require('./utils/sevenZipDetect')
 const {
   addVersion, upsertVersion, updateVersion,
-  findExistingRecordForImport, checkRecordExist, checkPathExist,
+  findExistingRecordForImport, checkPathExist,
   getVersionForRecord, getVersionById, getInstalledVersionsForRecord, getVersionPathsForRecord,
   getGame, getGames, getCatalogGames,
 } = require('./db/versions')
@@ -77,7 +71,7 @@ const {
 } = require('./db/repair')
 
 const {
-  addGame, updateGame, removeGame, deleteGameCompletely,
+  addGame, updateGame, deleteGameCompletely,
   getGameRecordIds, countVersions, deleteVersion,
   getUniqueFilterOptions, recordGameLaunchStarted, recordGamePlaytime,
   setGameFavorite, setGamePersonalRatings, setGamePlaystate, setVersionPlaystate,
@@ -88,7 +82,7 @@ const {
 const {
   updateFolderSize, getBannerUrl, getScreensUrlList,
   updateBanners, updatePreviews, insertPreviewSortRow, getRemotePreviewUrls, getSteamMovieThumbnails,
-  getPreviews, getPreviewsWithMeta, getBanners, getBanner, getRemoteBannerUrl, getBrowsePreviewUrls,
+  getPreviews, getPreviewsWithMeta, getBanner, getRemoteBannerUrl, getBrowsePreviewUrls,
   getStoredPreviewUrls, getStoredBannerUrls,
   getSteamBrowseMediaForAppId,
   getAllDownloadableAssetUrlsForRecord, upsertMediaAsset,
@@ -99,7 +93,7 @@ const { createLcRequestPacer, createLcCacheMemo } = require('./lcRequestPacer')
 
 const {
   searchAtlas, searchAtlasByF95Id, findF95Id, GetAtlasIDbyRecord,
-  addAtlasMapping, getAtlasData, getImportRecordStatus, insertJsonData,
+  addAtlasMapping, getAtlasData, getImportRecordStatus,
   recomputeNormalizedTitles,
 } = require('./db/atlas')
 const { bootstrapLastSeenWatermarks } = require('./db/catalogIndex')
@@ -111,11 +105,16 @@ const { buildDefaultConfig, mergeWithDefaults } = require('./config/configSchema
 const recentlyDeleted = require('./library/recentlyDeleted')
 const { sanitizeConfigFile } = require('./config/configSanitizer')
 const { migrateActiveLayoutToFile, readActiveLayout, writeActiveLayout } = require('./config/bannerLayoutStore')
+// Not destructured: `isConfigured`/`owner`/`repo` are read at setFeedURL time
+// and reading them off the namespace keeps this call site obviously tied to the
+// one module that owns them.
+const appRepo = require('./config/appRepo')
+const upstreamRepo = require('./config/upstreamRepo.json')
 
 const { checkDbUpdates } = require('./db/updates')
 
 const {
-  getSteamIDbyRecord, addSteamMapping, getSteamBannerUrl, getSteamScreensUrlList,
+  getSteamIDbyRecord, addSteamMapping,
 } = require('./db/steam')
 
 const {
@@ -174,7 +173,6 @@ let settingsWindow
 let importerWindow
 let themeBuilderWindow
 let bannerEditorWindow
-let importSourceDialog
 let executableChooserWindow = null
 let appConfig
 // True once the user has been asked (and answered) the NSFW/adult-content
@@ -275,13 +273,29 @@ if (!process.defaultApp) {
 }
 
 
+const { isLibraryBackupBoot, runColdLibraryBackup } = require('./backup/coldBackup')
+const { hasPendingBackup } = require('./backup/pendingBackup')
 const hasSingleInstanceLock = app.requestSingleInstanceLock()
+let pendingLibraryBackup = false
+try { pendingLibraryBackup = hasSingleInstanceLock && app.isPackaged && hasPendingBackup(dataDir) } catch (error) { console.warn('Invalid library backup request:', error.message) }
+const libraryBackupMode = isLibraryBackupBoot(process.argv) || pendingLibraryBackup
+const { getRequest: getRestoreRequest, getJournal: getRestoreJournal } = require('./backup/libraryRestore')
+let libraryRestoreMode = false
+if (hasSingleInstanceLock) {
+  try { libraryRestoreMode = !!(getRestoreJournal(dataDir) || getRestoreRequest(dataDir)) }
+  catch (error) { libraryRestoreMode = true; console.warn('Invalid restore control file:', error.message) }
+}
 if (!hasSingleInstanceLock) {
   console.log('Failed to acquire single instance lock, quitting')
   app.quit()
 } else {
   console.log('Acquired single instance lock')
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, commandLine = []) => {
+    if (libraryBackupMode || libraryRestoreMode) return
+    if (isLibraryBackupBoot(commandLine)) {
+      dialog.showErrorBox('Atlas — library backup', 'Close Atlas completely before starting backup mode. No backup was started.')
+      return
+    }
     console.log('Second instance attempted, focusing existing window')
     if (mainWindow && !mainWindow.isDestroyed()) {
       focusWindow(mainWindow)
@@ -526,6 +540,11 @@ function logLcTierResult(result) {
 
 app.commandLine.appendSwitch('force-color-profile', 'srgb')
 
+// Must precede app ready: safeStorage reads it once. See linuxPasswordStore.js
+// for why unrecognised Linux desktops are pointed at libsecret (#362).
+const linuxPasswordStore = require('./utils/linuxPasswordStore').pickLinuxPasswordStore()
+if (linuxPasswordStore) app.commandLine.appendSwitch('password-store', linuxPasswordStore)
+
 function getLegacyResourcesPath() {
   return path.resolve(app.getAppPath(), '../../')
 }
@@ -544,20 +563,6 @@ function getMediaStorageMode() {
 const { normalizeSourceOrder } = require('./db/mediaSources')
 function getMetadataSourceOrder() {
   return normalizeSourceOrder(appConfig?.Metadata?.sourceOrder)
-}
-
-function copyDirectoryIfMissing(source, target) {
-  if (!source || !fs.existsSync(source)) return
-  if (fs.existsSync(target)) {
-    const targetStats = fs.statSync(target)
-    if (!targetStats.isDirectory() || fs.readdirSync(target).length > 0) return
-  }
-  try {
-    fs.cpSync(source, target, { recursive: true, errorOnExist: false })
-    console.log(`Migrated ${source} to ${target}`)
-  } catch (err) {
-    console.error(`Failed to migrate ${source} to ${target}:`, err)
-  }
 }
 
 const firstMediaPath = (value) => Array.isArray(value) ? value[0] || '' : value || ''
@@ -795,12 +800,17 @@ function configureAppUpdateBranch(branch, { resetStatus = false } = {}) {
   // Assigning `.channel` also flips allowDowngrade to true internally, so set
   // allowDowngrade explicitly afterwards.
   autoUpdater.channel = channel
-  autoUpdater.setFeedURL({
-    provider: 'github',
-    owner: normalizedBranch === 'fork' ? 'adzzse' : 'The-Nautilus-Society',
-    repo: 'Atlas',
-    channel,
-  })
+  // The Fork feed follows its packaged publish metadata; the official feeds
+  // share the platform-aware provider and belong to the original project.
+  if (normalizedBranch === 'fork') {
+    autoUpdater.setFeedURL({
+      provider: 'github', owner: appRepo.owner, repo: appRepo.repo, channel,
+    })
+  } else {
+    autoUpdater.setFeedURL({
+      provider: 'custom', updateProvider: PlatformUpdateProvider, ...upstreamRepo, channel,
+    })
+  }
 
   // electron-updater resolves & caches the provider lazily; setFeedURL already
   // resets clientPromise, but we also clear the check/result caches so a
@@ -919,16 +929,9 @@ autoUpdater.logger = {
   debug: (m) => updaterLog('DEBUG', m),
 }
 
-// Pass the CURRENT install directory to the new installer so it updates
-// in-place. electron-updater appends this as the NSIS /D= switch (the last
-// installer argument), which the electron-builder NSIS template honors over
-// the stale InstallLocation recorded in the registry. Without this, a moved
-// portable copy would reinstall to the original location (e.g. AppData).
-// NOTE: the property is `installDirectory` (a string); `installerArgs` is not
-// a real electron-updater option and is silently ignored.
-if (!process.defaultApp && process.platform === 'win32') {
-  autoUpdater.installDirectory = path.dirname(process.execPath)
-}
+// Do not set NSIS installDirectory. /D selects the new directory, but NSIS
+// independently resolves the registered old uninstaller and may erase a
+// different installation. Normal Windows in-app installer updates are blocked.
 
 autoUpdater.on('checking-for-update', () => {
   console.log('Checking for updates...')
@@ -938,6 +941,11 @@ autoUpdater.on('update-available', (info) => {
   updateInfo = info
   updateDownloaded = false
   installAfterDownload = false
+  const blocked = windowsUpdateBridgeError()
+  if (blocked) {
+    sendUpdateStatus({ status: 'error', error: `Atlas ${info.version} is available. ${blocked.error}`, version: info.version, code: blocked.code, retryable: false }, 'windows-update-bridge-required')
+    return
+  }
   sendUpdateStatus({ status: 'available', version: info.version }, 'update-available')
 })
 autoUpdater.on('update-not-available', () => {
@@ -959,6 +967,13 @@ autoUpdater.on('download-progress', (progress) => {
 })
 autoUpdater.on('update-downloaded', (info) => {
   updateInfo = info
+  const blocked = windowsUpdateBridgeError()
+  if (blocked) {
+    updateDownloaded = false
+    installAfterDownload = false
+    sendUpdateStatus({ status: 'error', error: blocked.error, code: blocked.code, retryable: false }, 'windows-update-bridge-required')
+    return
+  }
   updateDownloaded = true
   if (installAfterDownload) {
     installAfterDownload = false
@@ -1177,18 +1192,25 @@ async function deleteLinkedGameFolders(recordId, versionPaths) {
   }
 }
 
-async function deleteTitleRecord(recordId, { deleteFiles = false } = {}) {
+async function deleteTitleRecord(recordId, { deleteFiles = false, deleteArtworkFolder = false } = {}) {
   if (!recordId) return { success: false, error: 'Missing record id' }
   try {
     const versionPaths = await getVersionPathsForRecord(recordId)
     if (deleteFiles) {
       await deleteLinkedGameFolders(recordId, versionPaths)
     }
-    const result = await deleteGameCompletely(recordId, getAssetBasePath(), process.defaultApp)
+    const result = await deleteGameCompletely(recordId, getAssetBasePath(), process.defaultApp, { deleteArtworkFolder: deleteArtworkFolder === true })
     if (!result.success) return result
     recentlyDeleted.remember(recordId, versionPaths)
     broadcastGameDeleted(recordId)
-    return { success: true }
+    if (deleteArtworkFolder === true && result.warnings?.length) {
+      await dialog.showMessageBox({
+        type: 'warning', title: 'Title removed',
+        message: 'The title was removed, but some artwork could not be cleaned up.',
+        detail: result.warnings.join('\n'),
+      }).catch(err => console.warn('Artwork cleanup warning:', err.message))
+    }
+    return result
   } catch (err) {
     console.error('delete-title failed:', err)
     return { success: false, error: err.message }
@@ -1402,7 +1424,7 @@ function applySavedWindowBounds(name, defaultOptions, { centerOnMain = false } =
 function writeConfigSafely() {
   if (!appConfig || !configPath) return
   try {
-    fs.writeFileSync(configPath, ini.stringify(appConfig))
+    writeConfigAtomic(configPath, appConfig)
   } catch (err) {
     console.error('Failed to save window bounds:', err)
   }
@@ -2086,7 +2108,7 @@ function buildCtx() {
     addGame, updateGame, addVersion, upsertVersion, updateVersion,
     recordGameLaunchStarted, recordGamePlaytime, setGameFavorite, setGamePersonalRatings, setGamePlaystate, setVersionPlaystate,
     addAtlasMapping, getGame, getGames, getCatalogGames, getGameRecordIds,
-    removeGame, checkDbUpdates, updateFolderSize,
+    checkDbUpdates, updateFolderSize,
     addWishlistEntry, removeWishlistEntry, toggleWishlistEntry, isWishlistEntry,
     getWishlistEntries, getWishlistEntryIdentities,
     getBannerUrl, getScreensUrlList, getRemoteBannerUrl, getRemotePreviewUrls, getSteamMovieThumbnails,
@@ -2394,6 +2416,17 @@ app.whenReady().then(async () => {
   if (!(await checkDataFolderWritable())) return
   if (!hasSingleInstanceLock) return
 
+  // Cold maintenance shares the resolved data root and instance lock, but
+  // must return before any normal DB initialization, IPC or background jobs.
+  if (libraryRestoreMode) {
+    await require('./backup/coldRestore').runColdLibraryRestore({ app, dialog, dataDir, hasSingleInstanceLock, withBootProgress })
+    return
+  }
+  if (libraryBackupMode) {
+    await runColdLibraryBackup({ app, dialog, dataDir, hasSingleInstanceLock, withBootProgress, consumePending: pendingLibraryBackup })
+    return
+  }
+
   registerDataLocationHandlers()
 
   // Electron applies web badges app-wide, even across persistent sessions.
@@ -2406,20 +2439,14 @@ app.whenReady().then(async () => {
   }
 
   // Serve local downloaded media (atlas-media://local/<encoded-abs-path>).
-  // Files are only served from within the app's asset base directory.
+  // Only allow local raster artwork under the active data/images directory.
   protocol.handle('atlas-media', async (request) => {
     try {
       const url = new URL(request.url)
       const decoded = decodeURIComponent(url.pathname.replace(/^\/+/, ''))
-      const resolved = path.resolve(decoded)
       const baseResolved = path.resolve(getAssetBasePath())
-      const withinBase =
-        resolved.toLowerCase() === baseResolved.toLowerCase() ||
-        resolved.toLowerCase().startsWith(baseResolved.toLowerCase() + path.sep)
-      if (!withinBase) {
-        console.warn('atlas-media: blocked out-of-base request:', resolved)
-        return new Response('Forbidden', { status: 403 })
-      }
+      const resolved = url.host === 'local' && await require('./utils/localMedia').localImage(dataDir, decoded)
+      if (!resolved) return new Response('Forbidden', { status: 403 })
       // Earlier downloads of games+ LewdCorner art stay on disk; without
       // games+ access they are not served (see db/gamesPlusGate.js).
       if (!(await isLocalMediaAllowed(path.relative(baseResolved, resolved)))) {
@@ -2430,6 +2457,7 @@ app.whenReady().then(async () => {
         status: 200,
         headers: {
           'Content-Type': mediaContentType(resolved),
+          'X-Content-Type-Options': 'nosniff',
           // The file IS the store: read fresh on every load and delete/re-download
           // cycles stay consistent. No cache layer may retain it — a re-downloaded
           // file reuses the same path.
@@ -2486,7 +2514,7 @@ app.whenReady().then(async () => {
     }
   } else {
     appConfig = { ...defaultConfig }
-    fs.writeFileSync(configPath, ini.stringify(defaultConfig))
+    writeConfigAtomic(configPath, defaultConfig)
     nsfwConfigured = false
   }
 
@@ -2702,6 +2730,7 @@ app.whenReady().then(async () => {
   registerGamesHandlers(ctx)
   registerWindowsHandlers(ctx)
   registerSettingsHandlers(ctx)
+  require('./ipc/backup')(ctx)
   registerUpdaterHandlers(ctx)
   registerMediaHandlers(ctx)
   registerImporterHandlers(ctx)
@@ -2751,6 +2780,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('activate', () => {
+  if (libraryBackupMode || libraryRestoreMode) return
   if (mainWindow && !mainWindow.isDestroyed()) {
     focusWindow(mainWindow)
   } else if (hasSingleInstanceLock) {

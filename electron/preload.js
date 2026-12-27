@@ -56,7 +56,6 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getBrowseBlacklistRules: () => ipcRenderer.invoke("browse-blacklist-rules"),
   editBrowseBlacklistRule: (edit) => ipcRenderer.invoke("browse-blacklist-edit-rule", edit),
   validateLibraryPaths: () => ipcRenderer.invoke("validate-library-paths"),
-  removeGame: (id) => ipcRenderer.invoke("remove-game", id),
   checkUpdates: () => ipcRenderer.invoke("check-updates"),
   checkAppUpdate: () => ipcRenderer.invoke("check-app-update"),
   getAppUpdateState: () => ipcRenderer.invoke("get-app-update-state"),
@@ -145,6 +144,21 @@ contextBridge.exposeInMainWorld("electronAPI", {
   getManualMappings: (recordId) =>
     ipcRenderer.invoke("get-manual-mappings", recordId),
   runDbAudit: () => ipcRenderer.invoke("run-db-audit"),
+  getLibraryBackups: () => ipcRenderer.invoke("library-backup-list"),
+  requestLibraryBackup: () => ipcRenderer.invoke("library-backup-request"),
+  cancelLibraryBackupRequest: () => ipcRenderer.invoke("library-backup-cancel-request"),
+  setLibraryBackupRetention: (keep) => ipcRenderer.invoke("library-backup-set-retention", keep),
+  copyLibraryBackupCommand: () => ipcRenderer.invoke("library-backup-copy-command"),
+  openLibraryBackupFolder: () => ipcRenderer.invoke("library-backup-open-folder"),
+  prepareLibraryRestore: () => ipcRenderer.invoke("library-backup-prepare-restore"),
+  cancelLibraryRestoreRequest: () => ipcRenderer.invoke("library-restore-cancel-request"),
+  processF95Artwork: (repair) => ipcRenderer.invoke("process-f95-artwork", { repair: repair === true }),
+  getF95ArtworkState: () => ipcRenderer.invoke("get-f95-artwork-state"),
+  onF95ArtworkProgress: (callback) => {
+    const handler = (event, data) => callback(data);
+    ipcRenderer.on("f95-artwork-progress", handler);
+    return () => ipcRenderer.removeListener("f95-artwork-progress", handler);
+  },
   getCatalogIndexStatus: () => ipcRenderer.invoke("get-catalog-index-status"),
   rebuildCatalogIndex: () => ipcRenderer.invoke("rebuild-catalog-index"),
   runClientAudit: () => ipcRenderer.invoke("run-client-audit"),
@@ -227,6 +241,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   openExternalUrl: (url) => ipcRenderer.invoke("open-external-url", url),
   listBrowsers: () => ipcRenderer.invoke("browsers-list"),
   selectCustomBrowser: () => ipcRenderer.invoke("select-custom-browser"),
+  getLinuxLaunchDefaults: (roots) => ipcRenderer.invoke("get-linux-launch-defaults", roots),
+  saveLinuxLaunchDefaults: (input) => ipcRenderer.invoke("save-linux-launch-defaults", input),
+  getLinuxLaunchProfile: (recordId) => ipcRenderer.invoke("get-linux-launch-profile", recordId),
+  saveLinuxLaunchProfile: (recordId, profile) => ipcRenderer.invoke("save-linux-launch-profile", recordId, profile),
   launchGame: (data) => ipcRenderer.invoke("launch-game", data),
   openGameFolder: (data) => ipcRenderer.invoke("open-game-folder", data),
   openGameImageFolder: (recordId) =>
@@ -318,10 +336,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
   },
   pasteImageFromClipboard: (recordId, id) => ipcRenderer.invoke("paste-image-from-clipboard", { recordId, id }),
   onCustomMediaProgress: (callback) => {
-    ipcRenderer.on("custom-media-progress", (event, data) => callback(data));
-  },
-  removeCustomMediaProgressListener: (callback) => {
-    ipcRenderer.removeListener("custom-media-progress", callback);
+    // Cleanup must remove this subscription's wrapper, even for a shared callback.
+    const handler = (event, data) => callback(data);
+    ipcRenderer.on("custom-media-progress", handler);
+    return () => ipcRenderer.removeListener("custom-media-progress", handler);
   },
   updateGame: (game) => {
     console.log("Invoking updateGame with game data:", game);
@@ -403,6 +421,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
   // External library imports (F95Checker etc). Reachable from Settings ->
   // Import; they open the normal importer window with a source id.
   // ── Download manager ──────────────────────────────────────────────────
+  downloadsTracePrompt: (payload) => ipcRenderer.invoke("downloads-trace-prompt", payload),
   downloadsList: (options) => ipcRenderer.invoke("downloads-list", options),
   downloadsEnqueue: (payload) => ipcRenderer.invoke("downloads-enqueue", payload),
   downloadsAction: (params) => ipcRenderer.invoke("downloads-action", params),
@@ -491,8 +510,14 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.on("detail-click-search-mode-changed", (event, data) => callback(data));
     return () => ipcRenderer.removeAllListeners("detail-click-search-mode-changed");
   },
-  // Fired by the browser-extension RPC server after it writes a wishlist
-  // entry, so an already-open library reflects the change without a restart.
+  // A cold-start target waits until the main renderer has restored its view.
+  takeExtensionThread: () => ipcRenderer.invoke("take-extension-thread"),
+  onExtensionThreadAvailable: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on("extension-thread-available", handler);
+    return () => ipcRenderer.removeListener("extension-thread-available", handler);
+  },
+  // Fired after an extension wishlist write so the open library can refresh.
   onWishlistUpdated: (callback) => {
     const handler = (event, payload) => callback(payload);
     ipcRenderer.on("wishlist-updated", handler);
@@ -704,14 +729,10 @@ contextBridge.exposeInMainWorld("electronAPI", {
     return ipcRenderer.invoke("open-directory", path);
   },
   onGameDetailsImportProgress: (callback) => {
-    console.log("Registering game-details-import-progress listener");
-    ipcRenderer.on("game-details-import-progress", (event, progress) =>
-      callback(progress),
-    );
-  },
-  removeGameDetailsImportProgressListener: (callback) => {
-    console.log("Removing game-details-import-progress listener");
-    ipcRenderer.removeListener("game-details-import-progress", callback);
+    // Cleanup must remove this subscription's wrapper, even for a shared callback.
+    const handler = (event, data) => callback(data);
+    ipcRenderer.on("game-details-import-progress", handler);
+    return () => ipcRenderer.removeListener("game-details-import-progress", handler);
   },
   onGameDetailsSelectTab: (callback) => {
     ipcRenderer.on("game-details-select-tab", callback);

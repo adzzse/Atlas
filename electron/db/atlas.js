@@ -2,14 +2,10 @@
 
 const path = require('path')
 const fs = require('fs')
-const fsPromises = fs.promises
-const axios = require('axios')
-const lz4 = require('lz4js')
 const dbModule = require('./index')
 const { withWriteLock } = require('./writeLock')
 const getDb = () => dbModule.db
-const { toLocalAssetPath } = require('./helpers')
-const { checkRecordExist, checkPathExist, findExistingRecordForImport, normalizePathForCompare } = require('./versions')
+const { findExistingRecordForImport, normalizePathForCompare } = require('./versions')
 const { findRecordBySteamId } = require('./steam')
 const { findRecordByLewdCornerId } = require('./lewdcorner')
 const { resetCachedFilterOptions } = require('./games')
@@ -465,6 +461,7 @@ const updateTableColumns = {
 const getImportRecordStatus = (game) => {
   const gamePath = String(game.folder || game.game_path || "").trim();
   const selectedValue = String(game.selectedValue || "").trim();
+  const gogId = game.gogId || game.gog_id || game.gog_appid;
   const selectedExecPath =
     gamePath && selectedValue ? path.join(gamePath, selectedValue) : "";
   const atlasId = game.atlasId || game.atlas_id || null;
@@ -479,6 +476,12 @@ const getImportRecordStatus = (game) => {
 
   const statusForVersionRow = (row, exactPath = false) => {
     const storedExecPath = String(row.exec_path || "");
+    // A Galaxy handoff intentionally has no file to repair. A newly detected
+    // executable, however, should still be offered as an upgrade.
+    if (exactPath && gogId && row.source === "gog" && String(row.source_app_id) === String(gogId)
+        && !storedExecPath && selectedValue === "gog") {
+      return { status: "alreadyImported", recordId: row.record_id, exactPath };
+    }
     const storedExecValid = storedExecPath && fs.existsSync(storedExecPath);
     const selectedExecValid = selectedExecPath && fs.existsSync(selectedExecPath);
     const selectedDiffers =
@@ -497,13 +500,13 @@ const getImportRecordStatus = (game) => {
   return new Promise((resolve, reject) => {
     const steamId = game.steamId || game.steam_id || null;
 
-    const resolveStatusForRecord = (recordId, missingVersionStatus, { steam = false } = {}) => {
+    const resolveStatusForRecord = (recordId, missingVersionStatus, { steam = false, legacySteamMapping = false } = {}) => {
       if (!recordId) {
         resolve({ status: "new", recordId: null, exactPath: false });
         return;
       }
       getDb().all(
-        `SELECT record_id, version, exec_path FROM versions WHERE record_id = ?`,
+        `SELECT record_id, version, exec_path, source, source_app_id FROM versions WHERE record_id = ?`,
         [recordId],
         (err, rows) => {
           if (err) {
@@ -512,9 +515,14 @@ const getImportRecordStatus = (game) => {
           }
           const matchingVersion = version
             ? (rows || []).find(
-                (row) =>
-                  normalizeImportVersion(row.version) ===
-                  normalizeImportVersion(version),
+                (row) => {
+                  const label = normalizeImportVersion(row.version);
+                  const requested = normalizeImportVersion(version);
+                  if (!steam) return label === requested;
+                  const sameApp = row.source === 'steam' && String(row.source_app_id) === String(steamId);
+                  if (sameApp) return label === requested || label === requested + ' (' + steamId + ')';
+                  return legacySteamMapping && !row.source_app_id && !row.source && label === requested;
+                },
               )
             : null;
           if (matchingVersion) {
@@ -546,9 +554,14 @@ const getImportRecordStatus = (game) => {
     }
 
     if (gamePath) {
+      // Galaxy can install multiple products under a single directory. Match
+      // the product before considering a legacy row without a source tag.
+      const gogMatch = gogId
+        ? " AND (source IS NULL OR (source = 'gog' AND source_app_id = ?)) ORDER BY source IS NULL"
+        : "";
       getDb().get(
-        `SELECT record_id, exec_path FROM versions WHERE game_path = ? LIMIT 1`,
-        [gamePath],
+        `SELECT record_id, exec_path, source, source_app_id FROM versions WHERE game_path = ?${gogMatch} LIMIT 1`,
+        gogId ? [gamePath, String(gogId)] : [gamePath],
         (pathErr, pathRow) => {
           if (pathErr) {
             reject(pathErr);
@@ -576,10 +589,10 @@ const getImportRecordStatus = (game) => {
             return;
           }
           if (row?.record_id) {
-            resolveStatusForRecord(row.record_id, "steamVersion", { steam: true });
+            resolveStatusForRecord(row.record_id, "steamVersion", { steam: true, legacySteamMapping: true });
             return;
           }
-          findRecordBySteamId(sid)
+          findRecordBySteamId(sid, game.f95Id || game.f95_id)
             .then((recordId) => {
               resolveStatusForRecord(recordId, recordId ? "steamVersion" : "new", { steam: true });
             })

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { createHistory, currentSnapshot, goBack, goForward, loadHistory, pushSnapshot, saveHistory } from '../lib/navigationHistory.js'
+import { backToView, createHistory, currentSnapshot, goBack, goForward, loadHistory, pushSnapshot, saveHistory } from '../lib/navigationHistory.js'
 
 // Record committed view state so implicit transitions and live filter edits
 // share the same history as the sidebar actions and shortcuts.
@@ -33,7 +33,7 @@ export function useViewHistory(snapshot, applySnapshot) {
     const entry = bootSnapshot.current
     bootSnapshot.current = null
     restoring.current = true
-    applySnapshot(entry, browseAvailable, savedFilters)
+    applySnapshot(entry, browseAvailable, savedFilters, true)
     setReady(true)
   }, [applySnapshot])
 
@@ -53,5 +53,6 @@ export function useViewHistory(snapshot, applySnapshot) {
     restoreOnBoot,
     handleGoBack: useCallback(() => navigate(goBack), [navigate]),
     handleGoForward: useCallback(() => navigate(goForward), [navigate]),
+    handleBackToView: useCallback(() => navigate(backToView), [navigate]),
   }
 }

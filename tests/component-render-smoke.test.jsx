@@ -14,6 +14,7 @@ import { render, screen, cleanup, act, fireEvent } from '@testing-library/react'
 // behaviour; a brittle DOM-shape suite over components still being iterated on
 // would cost more than it catches.
 
+import WindowTitleBar from '../src/components/ui/WindowTitleBar.jsx'
 import TagEditor from '../src/components/tags/TagEditor.jsx'
 import TagChipInput from '../src/components/tags/TagChipInput.jsx'
 import BulkTagModal from '../src/components/collections/BulkTagModal.jsx'
@@ -60,6 +61,22 @@ beforeEach(() => {
       closeWindow: () => {},
     },
   }))
+})
+
+test('the shared title bar routes the detail window controls to the preload bridge', () => {
+  const { electronAPI } = window
+  const minimize = vi.spyOn(electronAPI, 'minimizeWindow')
+  const maximize = vi.spyOn(electronAPI, 'maximizeWindow')
+  const close = vi.spyOn(electronAPI, 'closeWindow')
+  render(<WindowTitleBar title="Edit Game Details" />)
+  expect(screen.getByText('Edit Game Details')).toBeTruthy()
+  const buttons = screen.getAllByRole('button')
+  expect(buttons).toHaveLength(3)
+  for (const [index, handler] of [minimize, maximize, close].entries()) {
+    expect(handler).not.toHaveBeenCalled()
+    fireEvent.click(buttons[index])
+    expect(handler).toHaveBeenCalledTimes(1)
+  }
 })
 
 test('TagEditor mounts and shows catalog and added tags', async () => {
@@ -225,7 +242,8 @@ test('SearchSidebar shows library-only quick filters in library mode', async () 
   expect(screen.getByText('Library scope')).toBeTruthy()
   expect(screen.getByText('Show only games with updates available')).toBeTruthy()
   expect(screen.getByText('Favorites only')).toBeTruthy()
-  expect(screen.getByText('Show games with multiple installed versions')).toBeTruthy()
+  // The label became a count picker in #149.
+  expect(screen.getByLabelText('Minimum installed versions')).toBeTruthy()
   expect(screen.queryByText('Has Steam mapping')).toBeNull()
 })
 
@@ -248,7 +266,7 @@ test('SearchSidebar shows catalog-only ratings in catalog mode', async () => {
   expect(screen.getByText('Library scope')).toBeTruthy()
   expect(screen.queryByText('Show only games with updates available')).toBeNull()
   expect(screen.queryByText('Favorites only')).toBeNull()
-  expect(screen.queryByText('Show games with multiple installed versions')).toBeNull()
+  expect(screen.queryByLabelText('Minimum installed versions')).toBeNull()
   expect(screen.queryByText('Has Steam mapping')).toBeNull()
 })
 

@@ -17,7 +17,7 @@ const NAMED_KEYS = new Set([
   'Space', 'Escape', 'Backspace', 'Tab', 'Enter', 'Delete', 'Insert',
   'Home', 'End', 'PageUp', 'PageDown',
   'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-  'Mouse3', 'Mouse4',
+  'Mouse1', 'Mouse3', 'Mouse4',
   ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`),
 ])
 
@@ -83,7 +83,7 @@ export const DEFAULT_SHORTCUT_BINDINGS = {
   openViewCollections: ['Ctrl+4'],
   openViewWishlist: ['Ctrl+5'],
   openViewDownloads: ['Ctrl+D'],
-  navigateBack: ['Mouse3', 'Ctrl+ArrowLeft'],
+  navigateBack: ['Mouse1', 'Mouse3', 'Ctrl+ArrowLeft'],
   navigateForward: ['Mouse4', 'Ctrl+ArrowRight'],
   focusSearch: ['Ctrl+F'],
   toggleFilterSidebar: ['F'],
@@ -104,8 +104,21 @@ export function comboFromEvent(event) {
   return [...mods, keyPart].join('+')
 }
 
+// Escape or Backspace on a grid clears the filters (#148). Both keys already
+// have owners, which get them first: overlays spend Escape in the capture phase
+// (useEscapeKey sets defaultPrevented), Backspace on an open detail page goes
+// back to the grid, and text fields keep both for editing. Modified presses
+// are left alone so a bound combo never doubles as a reset.
+export function shouldClearFiltersOnKey(event, { selectedGame, libraryView, isTextInput }) {
+  if (!event || event.defaultPrevented || event.repeat) return false
+  if (event.key !== 'Escape' && event.key !== 'Backspace') return false
+  if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return false
+  return !selectedGame && libraryView === 'grid' && !isTextInput
+}
+
 export function comboFromMouseEvent(event) {
   if (!event) return null
+  if (event.button === 1) return 'Mouse1'
   if (event.button === 3) return 'Mouse3'
   if (event.button === 4) return 'Mouse4'
   return null

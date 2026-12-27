@@ -24,11 +24,23 @@ describe('view history wired into App', () => {
       expect(snapshot).toContain(value)
     }
     const detailBack = app.slice(app.indexOf('const handleDetailBack ='), app.indexOf('const goHome ='))
-    expect(detailBack).toContain('if (handleGoBack()) return')
+    expect(detailBack).toContain('if (handleBackToView()) return')
     expect(detailBack).toContain('goBackToLibrary()')
     expect(app.includes('onBack={handleDetailBack}')).toBe(true)
     expect(app.includes('restoreOnBoot(browseOk, savedFilters)')).toBe(true)
     expect(app).not.toMatch(/aria-label="(?:Back|Forward)"|renderNavArrows|canGoBack|canGoForward/)
+  })
+
+  it('records the startup Library before titles and returns to it from the second detail', () => {
+    const library = page('library')
+    const { result } = renderHook(() => {
+      const [view, setView] = useState(library)
+      return { view, setView, ...useViewHistory(view, setView) }
+    })
+    act(() => result.current.setView(page('detail', { game: { record_id: 10 } })))
+    act(() => result.current.setView(page('detail', { game: { record_id: 20 } })))
+    act(() => result.current.handleBackToView())
+    expect(result.current.view).toMatchObject({ view: 'library' })
   })
 
   it('waits for config before restoring the saved session and preserves forward history', () => {
@@ -59,16 +71,17 @@ describe('view history wired into App', () => {
 const restoreSetup = (browseAvailable = true) => {
   const prefix = 'const applySnapshot = useCallback('
   const start = app.indexOf(prefix) + prefix.length
-  const body = app.slice(start, app.indexOf(', [applyViewSort, fetchWishlistGames, gamesByRecordId', start))
+  const body = app.slice(start, app.indexOf(', [fetchWishlistGames, gamesByRecordId', start))
   const setters = Object.fromEntries([
     'setLibraryMode', 'setLibraryView', 'setActiveSavedFilterId', 'setSelectedGame',
-    'handleFilterChange', 'applyViewSort', 'selectGame', 'fetchWishlistGames',
+    'handleFilterChange', 'selectGame', 'fetchWishlistGames',
   ].map((name) => [name, vi.fn()]))
   const latestGame = { record_id: 1, title: 'Latest record' }
   const restore = runInNewContext(`(${body})`, {
     ...setters, browseAvailableRef: { current: browseAvailable }, libraryModeRef: { current: 'local' },
     builtInSavedFilters: [{ id: 'builtin-favorites', filters: { favoritesOnly: true } }],
-    userSavedFilters: [], defaultFilters: { text: '' }, gamesByRecordId: new Map([[1, latestGame]]),
+    userSavedFilters: [], loadViewDefault: () => ({ text: '' }), selectedGame: null,
+    uncoversViewUnderDetail: () => false, viewUnderDetailIsLiveRef: { current: true }, gamesByRecordId: new Map([[1, latestGame]]),
     pendingLibraryScrollTopRestoreRef: { current: null }, libraryScrollTopRef: { current: 250 },
   })
   return { restore, setters, latestGame }
@@ -103,10 +116,10 @@ it('rehydrates live Library details from the latest record and restores their or
 it('reopens legacy Favorites and collection snapshots with their filters and saved sort', () => {
   const { restore, setters } = restoreSetup()
   restore(page('favorites', { savedFilterId: 'builtin-favorites' }))
-  expect(setters.applyViewSort).toHaveBeenCalledWith('local', expect.objectContaining({ favoritesOnly: true }))
+  expect(setters.handleFilterChange).toHaveBeenCalledWith(expect.objectContaining({ favoritesOnly: true }))
   restore(page('collections', { collectionId: '2' }))
   expect(setters.setLibraryView).toHaveBeenLastCalledWith('grid')
-  expect(setters.applyViewSort).toHaveBeenLastCalledWith('local', expect.objectContaining({ collectionIds: ['2'] }))
+  expect(setters.handleFilterChange).toHaveBeenLastCalledWith(expect.objectContaining({ collectionIds: ['2'] }))
 })
 
 it.each(['browse', 'detail'])('does not reopen a %s snapshot from a disabled catalog', (view) => {
@@ -115,7 +128,7 @@ it.each(['browse', 'detail'])('does not reopen a %s snapshot from a disabled cat
   expect(setters.setLibraryMode).toHaveBeenCalledWith('local')
   expect(setters.setLibraryView).toHaveBeenCalledWith('grid')
   expect(setters.selectGame).not.toHaveBeenCalled()
-  expect(setters.handleFilterChange).not.toHaveBeenCalled()
+  expect(setters.handleFilterChange).toHaveBeenCalledWith({ text: '', collectionIds: [] })
 })
 
 it('loads Wishlist entries when replay enters Wishlist', () => {
@@ -128,7 +141,7 @@ it('restores the loaded saved filter on the first reload', () => {
   const { restore, setters } = restoreSetup()
   const savedFilters = [{ id: 'my-filter', filters: { text: 'my search', collectionIds: ['1', '2'] } }]
   restore(page('library', { savedFilterId: 'my-filter' }), true, savedFilters)
-  expect(setters.applyViewSort).toHaveBeenCalledWith('local', expect.objectContaining({ text: 'my search', collectionIds: ['1', '2'] }))
+  expect(setters.handleFilterChange).toHaveBeenCalledWith(expect.objectContaining({ text: 'my search', collectionIds: ['1', '2'] }))
 })
 
 it('reopens a valid detail even when its record is outside the current filtered list', () => {

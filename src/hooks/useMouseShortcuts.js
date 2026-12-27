@@ -22,7 +22,11 @@ export function useMouseShortcuts(shortcutIndex = EMPTY_SHORTCUT_INDEX, runShort
       if (document.querySelector('[role="dialog"], [aria-modal="true"], .fixed.inset-0')) return
       runShortcut(actionId)
     }
-    const handleMouseDown = (event) => dispatch(comboFromMouseEvent(event), event)
+    const handleMouseDown = (event) => {
+      // Links and release controls retain the browser's normal middle-click action.
+      if (event.button === 1 && event.target?.closest?.('a, button, input, textarea, select, [role="button"], [contenteditable="true"]')) return
+      if (!event.defaultPrevented) dispatch(comboFromMouseEvent(event), event)
+    }
     const unsubscribe = window.electronAPI?.onNavigateHistory?.((direction) => {
       if (direction === 'back') dispatch('Mouse3')
       else if (direction === 'forward') dispatch('Mouse4')

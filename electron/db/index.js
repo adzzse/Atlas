@@ -9,10 +9,9 @@ const fs = require('fs')
 // lands inside somebody else's open transaction and sqlite rejects it with
 // "cannot start a transaction within a transaction" — and worse, their COMMIT
 // can close a transaction they do not own.
-const { withWriteLock } = require('./writeLock')
+const { rebuildTable } = require('./writeLock')
 
 let db
-let cachedFilterOptions = null
 let atlasIdNameMigrationRan = false
 let f95AtlasIdUniqueMigrationRan = false
 
@@ -61,37 +60,16 @@ function rebuildAtlasDataWithoutUnique() {
       .join(", ");
     const colNames = cols.map((c) => c.name).join(", ");
 
-    withWriteLock("migrate.rebuildAtlasData", () => new Promise((settle) => {
-    db.serialize(() => {
-      db.run("BEGIN TRANSACTION");
-      db.run(`CREATE TABLE atlas_data_rebuild (${colDefs});`);
-      db.run(
-        `INSERT INTO atlas_data_rebuild (${colNames}) SELECT ${colNames} FROM atlas_data;`,
-      );
-      db.run(`DROP TABLE atlas_data;`);
-      db.run(`ALTER TABLE atlas_data_rebuild RENAME TO atlas_data;`, (e) => {
-        if (e) {
-          db.run("ROLLBACK", () => settle());
-          console.error("atlas_data rebuild failed, rolled back:", e);
-          return;
-        }
-        db.run("COMMIT", (commitErr) => {
-          if (commitErr) {
-            console.error("atlas_data rebuild commit failed:", commitErr);
-            settle();
-            return;
-          }
-          // DROP TABLE removed its indexes; recreate them.
-          db.run(`CREATE INDEX IF NOT EXISTS idx_atlas_data_title ON atlas_data(title);`, () => {});
-          db.run(`CREATE INDEX IF NOT EXISTS idx_atlas_data_short_name ON atlas_data(short_name);`, () => {});
-          db.run(`CREATE INDEX IF NOT EXISTS idx_atlas_data_creator ON atlas_data(creator);`, () => {});
-          db.run(`CREATE INDEX IF NOT EXISTS idx_atlas_data_normalized_title ON atlas_data(normalized_title);`, () => {});
-          console.log("atlas_data rebuilt without id_name UNIQUE constraint");
-          settle();
-        });
-      });
-    });
-    }));
+    rebuildTable(db, 'migrate.rebuildAtlasData', [
+      `CREATE TABLE atlas_data_rebuild (${colDefs});`,
+      `INSERT INTO atlas_data_rebuild (${colNames}) SELECT ${colNames} FROM atlas_data;`,
+      `DROP TABLE atlas_data;`,
+      `ALTER TABLE atlas_data_rebuild RENAME TO atlas_data;`,
+      `CREATE INDEX IF NOT EXISTS idx_atlas_data_title ON atlas_data(title);`,
+      `CREATE INDEX IF NOT EXISTS idx_atlas_data_short_name ON atlas_data(short_name);`,
+      `CREATE INDEX IF NOT EXISTS idx_atlas_data_creator ON atlas_data(creator);`,
+      `CREATE INDEX IF NOT EXISTS idx_atlas_data_normalized_title ON atlas_data(normalized_title);`,
+    ]).catch(err => console.error('AtlasData rebuild failed:', err));
   });
 }
 
@@ -142,32 +120,12 @@ function rebuildF95WithoutAtlasIdUnique() {
       .join(", ");
     const colNames = cols.map((c) => c.name).join(", ");
 
-    withWriteLock("migrate.rebuildF95ZoneData", () => new Promise((settle) => {
-    db.serialize(() => {
-      db.run("BEGIN TRANSACTION");
-      db.run(`CREATE TABLE f95_zone_data_rebuild (${colDefs});`);
-      db.run(
-        `INSERT INTO f95_zone_data_rebuild (${colNames}) SELECT ${colNames} FROM f95_zone_data;`,
-      );
-      db.run(`DROP TABLE f95_zone_data;`);
-      db.run(`ALTER TABLE f95_zone_data_rebuild RENAME TO f95_zone_data;`, (e) => {
-        if (e) {
-          db.run("ROLLBACK", () => settle());
-          console.error("f95_zone_data rebuild failed, rolled back:", e);
-          return;
-        }
-        db.run("COMMIT", (commitErr) => {
-          if (commitErr) {
-            console.error("f95_zone_data rebuild commit failed:", commitErr);
-            settle();
-            return;
-          }
-          console.log("f95_zone_data rebuilt without atlas_id UNIQUE constraint");
-          settle();
-        });
-      });
-    });
-    }));
+    rebuildTable(db, 'migrate.rebuildF95ZoneData', [
+      `CREATE TABLE f95_zone_data_rebuild (${colDefs});`,
+      `INSERT INTO f95_zone_data_rebuild (${colNames}) SELECT ${colNames} FROM f95_zone_data;`,
+      `DROP TABLE f95_zone_data;`,
+      `ALTER TABLE f95_zone_data_rebuild RENAME TO f95_zone_data;`,
+    ]).catch(err => console.error('F95ZoneData rebuild failed:', err));
   });
 }
 
@@ -198,11 +156,8 @@ function migrateEmulatorsCompositeKey() {
     // this file yet; leave it for the next launch rather than guessing.
     if (!matchType || matchType.pk > 0) return done();
 
-    withWriteLock('migrate.rebuildEmulators', () => new Promise((settle) => {
-      const finish = () => { done(); settle(); };
-      db.serialize(() => {
-        db.run("BEGIN TRANSACTION");
-        db.run(`
+    rebuildTable(db, 'migrate.rebuildEmulators', [
+      `
           CREATE TABLE emulators_rebuild
           (
             extension TEXT NOT NULL,
@@ -211,37 +166,31 @@ function migrateEmulatorsCompositeKey() {
             match_type TEXT NOT NULL DEFAULT 'extension',
             PRIMARY KEY (match_type, extension)
           );
-        `);
-        db.run(`
+        `,
+      `
           INSERT OR REPLACE INTO emulators_rebuild
             (extension, program_path, parameters, match_type)
           SELECT extension, program_path, parameters, COALESCE(match_type, 'extension')
           FROM emulators;
-        `);
-        db.run(`DROP TABLE emulators;`);
-        db.run(`ALTER TABLE emulators_rebuild RENAME TO emulators;`, (e) => {
-          if (e) {
-            console.error("emulators rebuild failed, rolled back:", e);
-            db.run("ROLLBACK", () => finish());
-            return;
-          }
-          db.run("COMMIT", (commitErr) => {
-            if (commitErr) {
-              console.error("emulators rebuild commit failed:", commitErr);
-              finish();
-              return;
-            }
-            console.log("emulators rebuilt with a (match_type, extension) key");
-            finish();
-          });
-        });
-      });
-    }));
+        `,
+      `DROP TABLE emulators;`,
+      `ALTER TABLE emulators_rebuild RENAME TO emulators;`,
+    ]).catch(err => console.error('Emulators rebuild failed:', err)).finally(done);
   });
 }
 
 const initializeDatabase = (dataDir) => {
   const dbPath = path.join(dataDir, "data.db");
+  // Reserve IDs from orphaned artwork left by older versions, without deleting it.
+  let artworkHighWater = 0;
+  try {
+    for (const name of fs.readdirSync(path.join(dataDir, "images"))) {
+      const id = Number(name);
+      if (/^[1-9]\d*$/.test(name) && Number.isSafeInteger(id)) artworkHighWater = Math.max(artworkHighWater, id);
+    }
+  } catch (err) {
+    if (err.code !== "ENOENT") console.warn("Could not inspect existing artwork folder IDs:", err.message);
+  }
   db = new sqlite3.Database(dbPath, (err) => {
     if (err) console.error("Database error:", err);
   });
@@ -282,6 +231,17 @@ const initializeDatabase = (dataDir) => {
         UNIQUE (title, creator, engine)
       );
     `);
+    // Keep the high-water mark independently of games so deleting the highest
+    // record (or every record) cannot make SQLite reuse its artwork directory.
+    db.run(`CREATE TABLE IF NOT EXISTS game_record_id_highwater (
+      singleton INTEGER PRIMARY KEY CHECK(singleton = 1), last_id INTEGER NOT NULL
+    )`);
+    db.run(`INSERT INTO game_record_id_highwater (singleton, last_id)
+      SELECT 1, MAX(COALESCE(MAX(record_id), 0), ?) FROM games WHERE 1
+      ON CONFLICT(singleton) DO UPDATE SET last_id = MAX(last_id, excluded.last_id)`, [artworkHighWater]);
+    db.run(`CREATE TRIGGER IF NOT EXISTS track_game_record_id AFTER INSERT ON games BEGIN
+      UPDATE game_record_id_highwater SET last_id = MAX(last_id, NEW.record_id) WHERE singleton = 1;
+    END`);
     db.run(`
       CREATE TABLE IF NOT EXISTS versions
       (
@@ -494,6 +454,10 @@ const initializeDatabase = (dataDir) => {
       );
     `, () => {});
     db.run(`CREATE INDEX IF NOT EXISTS idx_preview_sort_record ON preview_sort (record_id);`, () => {});
+    // Provider order is separate from the user's preview_sort overrides.
+    db.run(`CREATE TABLE IF NOT EXISTS f95_artwork_order (
+      record_key TEXT PRIMARY KEY, groups_json TEXT NOT NULL
+    );`, () => {});
     // One-time migration: normalize any backslash identifiers to forward
     // slashes so sort keys are consistent across platforms.
     db.run(`UPDATE preview_sort SET identifier = replace(identifier, '\\', '/') WHERE identifier LIKE '%\\%'`, () => {});
@@ -578,6 +542,15 @@ const initializeDatabase = (dataDir) => {
         banner_url TEXT,
         flagged_at INTEGER NOT NULL,
         note TEXT
+      );
+    `);
+    // Standalone Wishlist IDs are not Library game IDs; keep the artwork links separate.
+    db.run(`
+      CREATE TABLE IF NOT EXISTS f95_wishlist_artwork (
+        wishlist_id INTEGER NOT NULL REFERENCES wishlist_entries(wishlist_id) ON DELETE CASCADE,
+        path TEXT NOT NULL UNIQUE,
+        remote_url TEXT NOT NULL,
+        UNIQUE (wishlist_id, remote_url)
       );
     `);
     db.run(`CREATE INDEX IF NOT EXISTS idx_wishlist_entries_flagged_at ON wishlist_entries(flagged_at);`);
@@ -856,6 +829,8 @@ const initializeDatabase = (dataDir) => {
     // can assume it exists; see db/downloads.js for the state machine.
     db.run(require('./downloads').DOWNLOADS_DDL);
     for (const indexSql of require('./downloads').DOWNLOADS_INDEXES) db.run(indexSql);
+    db.run(`ALTER TABLE games ADD COLUMN launch_program TEXT;`, () => {});
+    db.run(`ALTER TABLE games ADD COLUMN launch_arguments TEXT;`, () => {});
     db.run(`ALTER TABLE games ADD COLUMN notes TEXT;`, () => {});
     db.run(`ALTER TABLE versions ADD COLUMN notes TEXT;`, () => {});
     // Per-version source identity. A single title can hold versions from

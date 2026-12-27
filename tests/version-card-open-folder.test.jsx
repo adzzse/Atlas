@@ -1,10 +1,16 @@
 // @vitest-environment jsdom
 import { test, expect, afterEach, vi } from 'vitest'
-import { render, screen, cleanup, fireEvent } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, act, within } from '@testing-library/react'
+import fs from 'fs'
+import path from 'path'
 
+import GameDetailPage from '../src/components/detail/GameDetailPage.jsx'
+import ActionBar from '../src/components/detail/page/ActionBar.jsx'
 import VersionCard from '../src/components/detail/page/VersionCard.jsx'
 
 afterEach(cleanup)
+
+const GAME = { record_id: 1, title: 'Test Game', isUpdateAvailable: false }
 
 const version = (over = {}) => ({
   version: 'v1.0',
@@ -97,4 +103,83 @@ test('selecting the card still works', () => {
   renderCard({ onSelect })
   fireEvent.click(screen.getByText('v1.0'))
   expect(onSelect).toHaveBeenCalledTimes(1)
+})
+
+test('reopened Detail restores the saved version when the fresh game replaces the cached tile (#215)', async () => {
+  const previous = window.electronAPI
+  window.electronAPI = { getPreviews: async () => [], onGameUpdated: () => () => {} }
+  try {
+    const versions = [
+      version({ version_id: 1, version: 'Season 1' }),
+      version({ version_id: 2, version: 'Season 2' }),
+    ]
+    const game = { ...GAME, versions, selected_version_id: 1 }
+    const { rerender } = render(<GameDetailPage game={game} />)
+    await act(async () => {})
+    const selected = () => screen.getByText('Selected Version').parentElement.textContent
+    expect(selected()).toContain('Season 1')
+    rerender(<GameDetailPage game={{ ...game, selected_version_id: 2 }} />)
+    await act(async () => {})
+    expect(selected()).toContain('Season 2')
+  } finally {
+    window.electronAPI = previous
+  }
+})
+
+test.each(['999990001', 'https://f95zone.to/threads/999990001/'])('Detail Website opens manual F95 mapping %s without a catalog URL (#235)', async (mapping) => {
+  const previous = window.electronAPI
+  const openExternalUrl = vi.fn()
+  window.electronAPI = { getPreviews: async () => [], onGameUpdated: () => () => {}, openExternalUrl }
+  try {
+    const game = { ...GAME, siteUrl: null, manual_external_ids: JSON.stringify({ f95_id: mapping }) }
+    render(<GameDetailPage game={game} />)
+    await act(async () => {})
+    fireEvent.click(screen.getByTitle('Website'))
+    expect(openExternalUrl).toHaveBeenCalledWith('https://f95zone.to/threads/999990001/')
+  } finally {
+    window.electronAPI = previous
+  }
+})
+
+test('#549 Detail polls selected Steam versions and leaves a missing local installation alone', async () => {
+  const previous = window.electronAPI
+  const steamCheckInstalled = vi.fn()
+  window.electronAPI = { getPreviews: async () => [], onGameUpdated: () => () => {}, steamCheckInstalled }
+  vi.useFakeTimers()
+  try {
+    const versions = [
+      version({ source: null, source_app_id: null, isInstalled: false }),
+      version({ version_id: 12, version: 'Season 2', source: 'steam', source_app_id: '202', game_path: '', exec_path: '', isInstalled: false }),
+    ]
+    const game = { ...GAME, versions, selected_version_id: 11, steam_id: '101' }
+    const { rerender } = render(<GameDetailPage game={game} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000) })
+    expect(steamCheckInstalled).not.toHaveBeenCalled()
+    rerender(<GameDetailPage game={{ ...game, selected_version_id: 12 }} />)
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000) })
+    expect(steamCheckInstalled).toHaveBeenCalledExactlyOnceWith({ recordId: 1, appid: '202', version: 'Season 2' })
+  } finally {
+    vi.useRealTimers()
+    window.electronAPI = previous
+  }
+})
+
+test('Detail offers Play for the selected Galaxy-only version of a mixed title', async () => {
+  const previous = window.electronAPI
+  const launchGame = vi.fn()
+  window.electronAPI = { getPreviews: async () => [], onGameUpdated: () => () => {}, launchGame }
+  try {
+    const versions = [
+      version(),
+      version({ version_id: 12, version: 'GOG', source: 'gog', source_app_id: '602', exec_path: '' }),
+    ]
+    render(<GameDetailPage game={{ ...GAME, gog_id: 601, versions, selected_version_id: 12 }} />)
+    await act(async () => {})
+    await act(async () => { fireEvent.click(screen.getByText('PLAY')) })
+    const picker = screen.getByRole('dialog', { name: 'Choose a version to play' })
+    fireEvent.click(within(picker).getByRole('button', { name: /GOG/ }))
+    expect(launchGame).toHaveBeenCalledExactlyOnceWith({ recordId: 1, version: 'GOG', versionId: 12 })
+  } finally {
+    window.electronAPI = previous
+  }
 })

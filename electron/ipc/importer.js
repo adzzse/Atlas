@@ -1,22 +1,22 @@
 'use strict'
 
+const { writeConfigAtomic } = require('../config/writeConfigAtomic')
 const { ipcMain, dialog, BrowserWindow, app } = require('electron')
-const { downloadImages, buildBannerBaseName } = require('../imageUtils')
+const { downloadImages } = require('../imageUtils')
 const { findNewRemoteUrls, sourceFromRemoteUrl } = require('../db/mediaSources')
 const path = require('path')
+const appLog = require('../appLog')
 const fs = require('fs')
 const fsp = require('fs').promises
 const cp = require('child_process')
-const ini = require('ini')
 const { Worker } = require('worker_threads')
 const { calculatePathSize } = require('../pathSize')
-const { getImportRecordStatus, getAtlasData, findExistingRecordForImport,
-        checkRecordExist, checkPathExist } = require('../db/atlas')
+const { getImportRecordStatus, getAtlasData } = require('../db/atlas')
 // getVersionPathsForRecord is used inside replaceInstalledVersionAfterImport
 // but was never imported. Same latent bug as the bare `db`: the only prior
 // caller passes deleteDatabaseRow:false and never reaches those lines, so
 // nothing exercised them until the download install path enabled the delete.
-const { getGame, getVersionPathsForRecord } = require('../db/versions')
+const { getGame, getVersionPathsForRecord, isSteamInstallPath } = require('../db/versions')
 const { toLocalRecordId } = require('../downloads/recordId')
 // db/index exposes `db` as a getter populated after initializeDatabase().
 // Read through the module at call time; capturing it at require time
@@ -25,6 +25,7 @@ const dbModule = require('../db/index')
 const { fetchAndStoreSteamData, isSteamAppInstalled } = require('../scanners/steamscanner')
 const { fetchAndStoreGogData, startGogScan } = require('../scanners/gogscanner')
 const { findExecutables } = require("../scanners/executableScanner");
+const { matchedArchiveVersion } = require("../scanners/f95scanner");
 const { getDefaultRenpySaveRoot, scanRenpySaveFolders } = require("../scanners/renpySaveScanner");
 const { findRecordBySteamId, recordHasSteamMapping, uniqueSteamVersionLabel, findAtlasBySteamId } = require('../db/steam')
 const { findRecordByGogId, addGogMapping, getGogIDbyRecord } = require('../db/gog')
@@ -189,9 +190,6 @@ const {
   buildStructuredImportPath,
   toPositiveInteger,
   getLewdCornerIdFromGame,
-  TARBALL_SUFFIXES,
-  isCompoundTarballPath,
-  getArchiveExtension,
   getConfiguredExtractionExtensions,
   isArchiveFilePath,
   isRarArchivePath,
@@ -336,7 +334,113 @@ async function unwrapNestedTarball(targetDir, sevenZipBin, session, depth = 0) {
   await unwrapNestedTarball(targetDir, sevenZipBin, session, depth + 1);
 }
 
-async function extractArchive(
+// Keep credentials inside a disposable sandbox. No preload, persistent form,
+// URL parameters or global IPC channel that another window could answer.
+async function askArchivePassword(owner, archivePath, retry, session) {
+  throwIfImportCanceled(session);
+  if (owner?.isDestroyed()) throw createImportCancelledError();
+  // A rejected attempt may have reported 99%. Clear that stale progress
+  // while awaiting input, including when the user leaves via Cancel.
+  owner?.webContents.send("import-progress", { text: "", progress: 0, total: 0, canCancel: false });
+  // The sandboxed prompt has no preload. Copy only presentation tokens
+  // from the active Atlas renderer, with defaults for headless imports.
+  const theme = await owner?.webContents.executeJavaScript(`(() => {
+    const style = getComputedStyle(document.documentElement)
+    const keys = ['primary', 'secondary', 'tertiary', 'border', 'text', 'button',
+      'button-hover', 'accent', 'accent-hover'].map(key => '--color-' + key)
+    keys.push('--radius-button-active')
+    return Object.fromEntries(keys.map(key => [key, style.getPropertyValue(key).trim()]))
+  })()`).catch(() => null);
+  throwIfImportCanceled(session);
+  if (owner?.isDestroyed()) throw createImportCancelledError();
+  const prompt = new BrowserWindow({
+    parent: owner || undefined, modal: Boolean(owner), show: false,
+    width: 448, height: 254, useContentSize: true, resizable: false,
+    title: "Atlas • Archive password", backgroundColor: theme?.["--color-secondary"] || "#242629",
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false },
+  });
+  prompt.removeMenu();
+  // A closed window, including cancellation from the parent, must settle
+  // the outstanding request even when the form has never been submitted.
+  const closed = new Promise(resolve => prompt.once("closed", () => resolve(null)));
+  if (session) session.passwordPrompt = prompt;
+  try {
+    const html = `<!doctype html><meta charset="utf-8">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'">
+      <style>
+        body{margin:0;padding:20px 24px;background:var(--color-secondary,#242629);color:var(--color-text,#d2d2d2);font:14px system-ui;border-top:3px solid var(--color-accent,#2C8EA9)}
+        h1{font-size:19px;margin:0 0 6px} #file{opacity:.8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+        label{display:block;margin:18px 0 7px}
+        input,button{font:inherit;color:inherit;border-radius:var(--radius-button-active,4px);padding:9px}
+        input{width:100%;box-sizing:border-box;background:var(--color-primary,#19191c);border:1px solid var(--color-border,#51535A)}
+        :focus-visible{outline:2px solid var(--color-accent,#2C8EA9);outline-offset:1px}
+        footer{display:flex;justify-content:flex-end;gap:8px;margin-top:20px}
+        button{border:0;background:var(--color-button,#313338);padding:9px 17px;cursor:pointer}
+        button:hover{background:var(--color-button-hover,#404249)}
+        button[type=submit]{background:var(--color-accent,#2C8EA9);color:white;font-weight:600}
+        button[type=submit]:hover{background:var(--color-accent-hover,#24748A)}
+      </style>
+      <h1>Archive password</h1><div id="file"></div>
+      <form autocomplete="off">
+        <label for="key">${retry ? "Could not unlock archive. Check the password and retry." : "Enter the password to extract this archive."}</label>
+        <input id="key" type="password" required autocomplete="off" autofocus>
+        <footer><button type="button">Cancel</button><button type="submit">${retry ? "Retry" : "Extract"}</button></footer>
+      </form>`;
+    await prompt.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
+    const contents = prompt.webContents;
+    if (theme) {
+      await contents.executeJavaScript(`for (const [key, value] of Object.entries(${JSON.stringify(theme)})) {
+        if (value) document.documentElement.style.setProperty(key, value)
+      }`);
+    }
+    // Assign the untrusted filename as text, never as markup.
+    const answer = contents.executeJavaScript(`new Promise(resolve => {
+      const file = document.getElementById('file')
+      file.textContent = file.title = ${JSON.stringify(path.basename(archivePath))}
+      const key = document.getElementById('key')
+      document.querySelector('form').onsubmit = event => {
+        event.preventDefault()
+        resolve(key.value)
+      }
+      document.querySelector('button').onclick = () => resolve(null)
+      document.onkeydown = event => { if (event.key === 'Escape') resolve(null) }
+      key.focus()
+    })`);
+    prompt.show();
+    contents.focus();
+    const password = await Promise.race([answer, closed]);
+    if (!password) throw createImportCancelledError();
+    return password;
+  } catch (err) {
+    if (prompt.isDestroyed() || session?.cancelRequested) throw createImportCancelledError();
+    throw err;
+  } finally {
+    if (session?.passwordPrompt === prompt) session.passwordPrompt = null;
+    if (!prompt.isDestroyed()) prompt.destroy();
+  }
+}
+
+// Each attempt owns its staging directory. An unsuccessful attempt must
+// finish cleanup before the user can retry or walk away from the prompt.
+async function extractArchive(archivePath, finalPath, sevenZipBin, session, progressWindow,
+  useBundledRarExtractor, label, containmentRoot) {
+  let password;
+  for (;;) {
+    throwIfImportCanceled(session);
+    try {
+      return await extractArchiveAttempt(archivePath, finalPath, sevenZipBin, session,
+        progressWindow, useBundledRarExtractor, label, containmentRoot, password);
+    } catch (err) {
+      if (err.code !== "PASSWORD_REQUIRED") throw err;
+      if (session?.downloadId) appLog.write("download-install", { id: session.downloadId, stage: "awaiting-password" });
+      password = await askArchivePassword(progressWindow, archivePath, Boolean(password), session);
+      if (session?.downloadId) appLog.write("download-install", { id: session.downloadId, stage: "extraction-retrying" });
+    }
+  }
+}
+
+// The worker must exit before a rejected password is surfaced to the caller.
+async function extractArchiveAttempt(
   archivePath,
   finalPath,
   sevenZipBin,
@@ -345,6 +449,7 @@ async function extractArchive(
   useBundledRarExtractor = false,
   label = "",
   containmentRoot = null,
+  password,
 ) {
   // Staging and failure cleanup both delete inside this tree, so it has to be
   // named explicitly rather than inferred from the path being removed.
@@ -367,6 +472,7 @@ async function extractArchive(
       workerData: {
         archivePath,
         extractPath: tempPath,
+        password,
         sevenZipBin,
         useBundledRarExtractor,
         rarWasmPath: useBundledRarExtractor
@@ -414,7 +520,8 @@ async function extractArchive(
         settle(async () => {
           if (!msg.success) {
             await removePathIfExists(tempPath, cleanupRoot);
-            if (msg.canceled) reject(createImportCancelledError());
+            if (msg.canceled || session?.cancelRequested) reject(createImportCancelledError());
+            else if (msg.passwordRequired) reject(Object.assign(new Error("Password required"), { code: "PASSWORD_REQUIRED" }));
             else reject(new Error(msg.error || "Extraction failed"));
             return;
           }
@@ -592,7 +699,7 @@ function saveSevenZipPath(sevenZipPath, currentConfig, currentConfigPath) {
     ...currentConfig,
     Library: { ...(currentConfig?.Library || {}), sevenZipPath },
   };
-  fs.writeFileSync(currentConfigPath, ini.stringify(newConfig));
+  writeConfigAtomic(currentConfigPath, newConfig);
   return newConfig;
 }
 
@@ -794,7 +901,14 @@ function isStrictlyInsidePath(parentPath, childPath) {
     normalizeForPathCompare(parentPath),
     normalizeForPathCompare(childPath),
   );
-  return !!relative && !relative.startsWith("..") && !path.isAbsolute(relative);
+  return !!relative && relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+}
+
+// Decide before adding a collision suffix, or a folder already in place moves to (1).
+function libraryMoveDestination(source, destination) {
+  if (normalizeForPathCompare(source) === normalizeForPathCompare(destination) ||
+      isStrictlyInsidePath(source, destination)) return null;
+  return getUniquePath(destination);
 }
 
 function validateSourceCleanupPath(targetPath, sourceRoot) {
@@ -1163,6 +1277,10 @@ async function replaceInstalledVersionAfterImport({
     };
   }
 
+  if (resolvedNewPath && isStrictlyInsidePath(resolvedOldPath, resolvedNewPath)) {
+    return { replaced: false, skipped: true, reason: "New version is inside the old version's folder" };
+  }
+
   const hadOldFiles = fs.existsSync(resolvedOldPath);
   const oldPathAllowed = trustedOldPath === null
     ? await isAllowedDeletionPath(recordId, resolvedOldPath, libraryRoot)
@@ -1425,6 +1543,7 @@ const hydrateImportMatch = async (game, selectedValue) => {
     };
   }
 
+  updatedGame.version = matchedArchiveVersion(updatedGame);
   const status = await getImportRecordStatus(updatedGame);
   const recordExist = status?.status === "alreadyImported";
   const isSteamVersion = status?.status === "steamVersion";
@@ -1496,22 +1615,49 @@ const applyImportMatchData = (game, match, { f95Id = "", lcId = "" } = {}) => ({
 
 // ── IPC Handlers ───────────────────────────────────────────────────
 
+// A Windows game EXE often depends on files beside it. Preserve that layout
+// while keeping the explicitly selected launcher, even if other EXEs exist.
+async function copyDroppedLaunchable(sourcePath, targetBase) {
+  const destFile = path.join(targetBase, path.basename(sourcePath));
+  await fsp.mkdir(path.dirname(targetBase), { recursive: true });
+  await fsp.mkdir(targetBase);
+  try {
+    if (path.extname(sourcePath).toLowerCase() === ".exe") {
+      const sourceDir = path.dirname(sourcePath);
+      const relativeTarget = path.relative(sourceDir, targetBase);
+      // When importing from the library itself, copying the output subtree
+      // would feed the installation back into its own input.
+      const outputBranch = relativeTarget.split(path.sep)[0];
+      for (const name of await fsp.readdir(sourceDir)) {
+        if (path.relative(path.join(sourceDir, name), path.join(sourceDir, outputBranch)) === "") continue;
+        await fsp.cp(path.join(sourceDir, name), path.join(targetBase, name), { recursive: true });
+      }
+    } else {
+      await fsp.copyFile(sourcePath, destFile);
+    }
+    return destFile;
+  } catch (err) {
+    // This invocation exclusively created targetBase, so a failed copy can be retried cleanly.
+    await fsp.rm(targetBase, { recursive: true, force: true });
+    throw err;
+  }
+}
+
 module.exports = function registerImporterHandlers(ctx) {
   handlerCtx = ctx;
   const {
-    mainWindow, importerWindow, appConfig, configPath, dataDir,
+    mainWindow, appConfig, configPath, dataDir,
     searchAtlas, searchAtlasByF95Id, findF95Id, getAtlasData,
     addAtlasMapping, GetAtlasIDbyRecord, checkPathExist, findExistingRecordForImport,
     getImportRecordStatus, checkRecordExist, addGame, addVersion,
     upsertVersion, updateVersion, updateGame, updateFolderSize, getSteamIDbyRecord,
-    addSteamMapping, getBannerUrl, getScreensUrlList,
+    addSteamMapping,
     updateBanners, updatePreviews,
     getRemoteBannerUrl, getRemotePreviewUrls,
     getStoredPreviewUrls, getStoredBannerUrls,
     getAllDownloadableAssetUrlsForRecord, upsertMediaAsset,
-    getVersionForRecord, getVersionPathsForRecord,
-    deleteVersion, deleteGameCompletely, deleteTitleRecord,
-    getTrustedVersion, isAllowedDeletionPath, isPathInside,
+    getVersionForRecord,
+    isAllowedDeletionPath, isPathInside,
     normalizeForPathCompare, removeEmptyParentDirectories,
     showExecutableChooser,
     startSteamScan, startScan, getAssetBasePath, getMediaStorageMode,
@@ -1519,6 +1665,80 @@ module.exports = function registerImporterHandlers(ctx) {
     db,
   } = ctx
   ownerMainWindow = mainWindow
+
+  // Background media fill for download mode, shared by the Browse install and
+  // by mapping changes (#84): a newly linked Steam/F95/LC/Atlas id brings new
+  // remote art, and without this it only arrived on a manual Refresh Media.
+  // downloadMediaForInstalledGame fetches only URLs not already stored, so
+  // calling this after any mapping save is cheap and never duplicates a
+  // gallery. Fire and forget: a failed download never fails the caller.
+  const startBackgroundMediaFill = (recordId, label = "media-fill", mappedSteamId = null) => {
+    if (!recordId || getMediaStorageMode() !== "download") return;
+    (async () => {
+    // A manually entered app may have no local store metadata yet. Populate
+    // it before resolving image URLs, keeping the network work off the save.
+    if (mappedSteamId) {
+      try {
+        const database = dbModule.db || db;
+        const cached = await dbGet(database, "SELECT 1 FROM steam_data WHERE steam_id = ? AND COALESCE(header, '') != ''", [mappedSteamId]);
+        if (!cached) await fetchAndStoreSteamData(database, mappedSteamId, getLiveConfig()?.Metadata?.steamAssetSourceOrder);
+      } catch (err) {
+        console.warn(`[${label}] Steam metadata fetch failed:`, err?.message || err);
+      }
+    }
+    // Sync-safe lookup: a synchronous throw must not kill the fill.
+    let atlasId = null;
+    try {
+      atlasId = await GetAtlasIDbyRecord(recordId).catch(() => null);
+    } catch {
+      atlasId = null;
+    }
+    const sendToAllWindows = (channel, payload) => {
+      BrowserWindow.getAllWindows().forEach((win) => {
+        if (!win.isDestroyed()) win.webContents.send(channel, payload);
+      });
+    };
+    // Paced like every other download path. Without the configured delay
+    // this fires one game of unpaced requests, which is what gets a source
+    // rate-limited. The block set and toast match import and refresh runs.
+    const installMediaSettings = getMediaPerformanceSettings(getLiveConfig());
+    const installBlockedSources = new Set();
+    await downloadMediaForInstalledGame({
+      recordId,
+      atlasId: atlasId || recordId,
+      dataDir,
+      sourceOrder: getMetadataSourceOrder(),
+      getRemoteBannerUrl,
+      getRemotePreviewUrls,
+      getStoredBannerUrls,
+      getStoredPreviewUrls,
+      updateBanners,
+      updatePreviews,
+      inferSource: sourceFromRemoteUrl,
+      isVideoUrl,
+      requestDelayMs: installMediaSettings.mediaRequestDelayMs,
+      blockedSources: installBlockedSources,
+      onRateLimited: (source, retryAfterMs) => {
+        sendToAllWindows("media-rate-limited", { source, retryAfterMs });
+      },
+      onProgress: (current, total) => {
+        sendToAllWindows("game-details-import-progress", {
+          text: `Downloading images ${current}/${total}`,
+          progress: current,
+          total,
+        });
+      },
+      onDone: () => {
+        sendToAllWindows("game-updated", recordId);
+      },
+    });
+    })().catch((err) => {
+      console.warn(`[${label}] background media download failed:`, err?.message || err);
+    });
+  };
+  // Other handler groups (games.js set-manual-mappings) reach this through
+  // ctx at call time; see the ctx destructuring trap in CLAUDE.md.
+  ctx.startBackgroundMediaFill = startBackgroundMediaFill;
 
   // Database access for library/catalogRecord.js, injected rather than imported
   // so the resolution order can be asserted in tests without sqlite. Read
@@ -1866,13 +2086,24 @@ module.exports = function registerImporterHandlers(ctx) {
       if (rid != null) {
         // Read current install state from the DB record.
         const current = await getGame(rid, getAssetBasePath(), process.defaultApp, getMediaStorageMode()).catch(() => null)
-        const wasInstalled = current?.hasInstalledVersion === true
-        if (installed && !wasInstalled) {
+        // One installed season makes the entire title read as installed. Compare
+        // Steam's manifest with the selected row and leave other providers alone.
+        const versionName = version || 'Steam'
+        const selected = current?.versions?.find(row => row.version === versionName)
+        // Local imports can also have a null source. Only a legacy Steam
+        // path proves ownership then. Ignore stale named polls after removal.
+        const matchesSteam = selected
+          ? (selected.source === 'steam' || (!selected.source && isSteamInstallPath(selected.game_path))) &&
+            (!selected.source_app_id || String(selected.source_app_id) === steamId)
+          : !version
+        const needsPath = !selected?.game_path || path.relative(selected.game_path, installDir || '') !== ''
+        if (current && installed && installDir && matchesSteam && needsPath) {
           // Heal the specific Steam version (by name when known, else 'Steam'),
           // keeping its source tag so it stays identifiable.
           await upsertVersion(
-            { version: version || 'Steam', folder: installDir || '', execPath: '', folderSize: 0, source: 'steam', sourceAppId: steamId },
+            { version: versionName, folder: installDir, execPath: '', folderSize: 0, source: 'steam', sourceAppId: steamId },
             rid,
+            { matchByPath: false },
           )
           changed = true
           // Notify all windows so the library refreshes too.
@@ -2026,7 +2257,7 @@ ipcMain.handle("import-catalog-entry", async (event, payload = {}) => {
           gameFolder: targetLibrary,
         },
       };
-      fs.writeFileSync(configPath, ini.stringify(nextConfig));
+      writeConfigAtomic(configPath, nextConfig);
       ctx.appConfig = nextConfig;
     }
 
@@ -2177,9 +2408,7 @@ ipcMain.handle("import-catalog-entry", async (event, payload = {}) => {
       execPath = relativeExec ? path.join(gamePath, relativeExec) : "";
     } else if (stat.isFile()) {
       notify(`Copying ${path.basename(sourcePath)}...`, 25);
-      await fsp.mkdir(targetBase, { recursive: true });
-      const destFile = path.join(targetBase, path.basename(sourcePath));
-      await fsp.copyFile(sourcePath, destFile);
+      const destFile = await copyDroppedLaunchable(sourcePath, targetBase);
       gamePath = targetBase;
       relativeExec = path.basename(destFile);
       execPath = destFile;
@@ -2211,6 +2440,9 @@ ipcMain.handle("import-catalog-entry", async (event, payload = {}) => {
     );
 
     const collectionWarning = await saveInstallCollection(recordId, payload.collectionId);
+    // A Browse drop bypasses downloads-install. Wait until the version and
+    // its mappings are durable before asking for missing art in Download mode.
+    startBackgroundMediaFill(recordId, "import-catalog-entry");
     notify(`Imported ${importGame.title}`, 100);
     const refreshedGame = await getGame(recordId, getAssetBasePath(), process.defaultApp, getMediaStorageMode()).catch(() => null);
     BrowserWindow.getAllWindows().forEach((win) => {
@@ -2446,9 +2678,7 @@ ipcMain.handle("import-local-game-version", async (event, payload = {}) => {
       relativeExec = execs[0] || "";
       execPath = relativeExec ? path.join(gamePath, relativeExec) : "";
     } else {
-      await fsp.mkdir(targetBase, { recursive: true });
-      const destFile = path.join(targetBase, path.basename(sourcePath));
-      await fsp.copyFile(sourcePath, destFile);
+      const destFile = await copyDroppedLaunchable(sourcePath, targetBase);
       gamePath = targetBase;
       relativeExec = path.basename(destFile);
       execPath = destFile;
@@ -2505,6 +2735,8 @@ ipcMain.handle("import-local-game-version", async (event, payload = {}) => {
       try {
         if (normalizeForPathCompare(oldVersionPath) === normalizeForPathCompare(newVersionPath)) {
           console.log("[LocalImport] Skipping old version cleanup because old and new paths match", { oldVersionPath });
+        } else if (isStrictlyInsidePath(oldVersionPath, newVersionPath)) {
+          oldVersionDeleteError = "New version is inside the old version's folder";
         } else if (!oldVersionExists) {
           console.log("[LocalImport] Skipping old version cleanup because old path no longer exists", { oldVersionPath });
         } else if (!oldVersionAllowed) {
@@ -2635,6 +2867,7 @@ ipcMain.handle("cancel-import", async () => {
 
   ctx.activeImportSession.cancelRequested = true;
   ctx.activeImportSession.currentExtractionWorker?.postMessage("cancel");
+  ctx.activeImportSession.passwordPrompt?.destroy();
   mainWindow?.webContents.send("import-progress", {
     text: "Cancel requested. Cleaning up current import...",
     progress: ctx.activeImportSession.progress || 0,
@@ -3237,7 +3470,10 @@ ipcMain.handle("search-atlas-by-lewdcorner-id", async (event, lcId) => {
 
 ipcMain.handle("add-atlas-mapping", async (event, { recordId, atlasId }) => {
   try {
-    return await addAtlasMapping(recordId, atlasId);
+    const result = await addAtlasMapping(recordId, atlasId);
+    // A remap points the title at different art (#84).
+    startBackgroundMediaFill(recordId, "add-atlas-mapping");
+    return result;
   } catch (err) {
     console.error("Error in add-atlas-mapping:", err);
     return [];
@@ -3264,7 +3500,8 @@ ipcMain.handle("get-atlas-data", async (event, atlasId) => {
 
 ipcMain.handle("get-import-record-status", async (event, game) => {
   try {
-    return await getImportRecordStatus(game);
+    const version = matchedArchiveVersion(game);
+    return { ...await getImportRecordStatus({ ...game, version }), version };
   } catch (err) {
     console.error("get-import-record-status error:", err);
     return { status: "new", recordId: null, exactPath: false };
@@ -3279,12 +3516,24 @@ ipcMain.handle("import-games", async (event, params) => {
     };
   }
 
+  // Own the session through setup as well as extraction. A missing 7-Zip
+  // executable or a failed progress notification must not strand the lock.
+  const session = { cancelRequested: false, progress: 0, total: 0, cleanupPaths: [], currentExtractionWorker: null };
+  ctx.activeImportSession = session;
+  try {
+    return await runGameImport(event, params, session);
+  } finally {
+    ctx.activeImportSession = null;
+  }
+});
+
+// Keep early exits within the lifetime of the IPC handler's session.
+async function runGameImport(event, params, session) {
   const {
     games: submittedGames,
     sourceRoot,
     deleteAfter,
     deleteSourceArchiveAfterImport,
-    scanSize,
     downloadBannerImages,
     downloadPreviewImages,
     previewLimit,
@@ -3344,14 +3593,7 @@ ipcMain.handle("import-games", async (event, params) => {
 
   const total = games.length;
   let progress = 0;
-  const session = {
-    cancelRequested: false,
-    progress,
-    total,
-    cleanupPaths: [],
-    currentExtractionWorker: null,
-  };
-  ctx.activeImportSession = session;
+  session.total = total;
 
   if (total === 0) {
     mainWindow.webContents.send("import-progress", {
@@ -3360,7 +3602,6 @@ ipcMain.handle("import-games", async (event, params) => {
       total,
     });
     mainWindow.webContents.send("import-complete");
-    ctx.activeImportSession = null;
     return [];
   }
 
@@ -3381,7 +3622,6 @@ ipcMain.handle("import-games", async (event, params) => {
       total,
       canCancel: false,
     });
-    ctx.activeImportSession = null;
     return { success: false, error: "Default library folder is not set" };
   }
   if (!targetLibrary || !fs.existsSync(targetLibrary)) targetLibrary = null;
@@ -3468,16 +3708,19 @@ ipcMain.handle("import-games", async (event, params) => {
       // ITSELF held loose launchables: its `folder` is the scan root, which is
       // frequently the library root. Moving or deleting that is never what the
       // user meant, so such a row is imported strictly in place.
+      let destinationPath = null;
       if (moveFoldersToLibrary && targetLibrary && !game.isArchive && !steamImport && !gogImport && !game.externalState && !game.isScanRoot && game.folder) {
-        let destinationPath = buildStructuredImportPath(
-          targetLibrary,
-          resolvedFormat,
-          game,
-        );
-        if (fs.existsSync(destinationPath)) {
-          destinationPath = getUniquePath(destinationPath);
+        const plannedPath = buildStructuredImportPath(targetLibrary, resolvedFormat, game);
+        destinationPath = libraryMoveDestination(gamePath, plannedPath);
+        if (!destinationPath) {
+          game.inPlace = true;
+          mainWindow.webContents.send("import-progress", {
+            text: "Importing in place because the destination is the source folder or inside it.",
+            progress, total, canCancel: true,
+          });
         }
-
+      }
+      if (destinationPath) {
         const originalSourcePath = gamePath;
         await fsp.mkdir(path.dirname(destinationPath), { recursive: true });
         mainWindow.webContents.send("import-progress", {
@@ -3762,7 +4005,7 @@ ipcMain.handle("import-games", async (event, params) => {
           (game.existingRecordId &&
           ["steamVersion", "repairPath"].includes(String(game.scanStatus || ""))
             ? game.existingRecordId
-            : null) || (await findRecordBySteamId(steamId));
+            : null) || (await findRecordBySteamId(steamId, game.f95Id || game.f95_id));
         if (steamMergeRecordId) recordId = steamMergeRecordId;
       }
 
@@ -3830,6 +4073,17 @@ ipcMain.handle("import-games", async (event, params) => {
         in_place: (steamImport || gogImport) ? 1 : game.in_place,
         inPlace: (steamImport || gogImport) ? true : game.inPlace || (!game.isArchive && !moveFoldersToLibrary),
         sourceType: steamImport ? "steam" : gogImport ? "gog" : game.sourceType,
+        ...(steamId ? {
+          source: "steam",
+          sourceAppId: steamId,
+          version: await uniqueSteamVersionLabel(recordId, game.version, steamId),
+        } : gogId ? {
+          source: "gog",
+          sourceAppId: gogId,
+          // The scanner's "gog" choice and "Launch via GOG" label are UI
+          // placeholders. Only its resolved execPath names a file on disk.
+          ...(game.selectedValue === "gog" ? { selectedValue: "", executables: [] } : {}),
+        } : {}),
         steamId: steamId || game.steamId,
         gogId: gogId || game.gogId,
       };
@@ -3869,6 +4123,20 @@ ipcMain.handle("import-games", async (event, params) => {
           },
           recordId,
         );
+      } else if (versionGame.source === "gog" && gamePath && (shouldUpsertExisting || game.scanStatus === "repairPath")) {
+        // The generic "GOG" label can belong to a different product. Repair
+        // this install only, including legacy rows that stored the UI label.
+        const existing = await dbGet(db,
+          `SELECT version FROM versions WHERE record_id = ? AND game_path = ?
+           AND ((source = 'gog' AND source_app_id = ?)
+             OR (source IS NULL AND ((version = ? AND exec_path = ?) OR exec_path IN (?, ?))))
+           ORDER BY source IS NULL LIMIT 1`,
+          [recordId, gamePath, String(gogId), game.version, execPath || null,
+            path.join(gamePath, "Launch via GOG"), path.join(gamePath, "gog")],
+        );
+        savedVersionResult = existing
+          ? await upsertVersion({ ...versionGame, version: existing.version }, recordId, { matchByPath: false })
+          : await addVersion(versionGame, recordId);
       } else if (shouldUpsertExisting) {
         savedVersionResult = await upsertVersion(versionGame, recordId);
       } else {
@@ -4106,7 +4374,6 @@ ipcMain.handle("import-games", async (event, params) => {
 
   if (session.cancelRequested) {
     mainWindow.webContents.send("import-complete");
-    ctx.activeImportSession = null;
     return results;
   }
 
@@ -4292,7 +4559,7 @@ ipcMain.handle("import-games", async (event, params) => {
 
         const recordId = importedGame.recordId;
         const ids = await resolveImportMediaIdentifiers(recordId, importedGame);
-        const { dbAtlasId, f95Id, steamId, gogId } = ids;
+        const { dbAtlasId, steamId, gogId } = ids;
 
         if (steamId) {
           try {
@@ -4568,9 +4835,8 @@ ipcMain.handle("import-games", async (event, params) => {
   } catch (err) {
     console.warn("Failed to send import-complete:", err.message || err)
   }
-  ctx.activeImportSession = null;
   return results;
-});
+}
 
 ipcMain.handle("start-steam-scan", async (event, params) => {
   return await startSteamScan(db, params, event);
@@ -4730,11 +4996,13 @@ ipcMain.handle("downloads-install", async (event, { id, version, onComplete, kee
   // "install_failed" keeps file_path intact, so the archive stays on disk and
   // Install stays available.
   const fail = async (message, step = "install") => {
+    appLog.write("download-install", { id, stage: "install-failed", step });
     console.log("[downloads-install] failed", JSON.stringify({ downloadId: id, step, message }));
     await downloadManager.setItemState(id, "install_failed", { error: message });
     return { success: false, error: message, step };
   };
 
+  appLog.write("download-install", { id, stage: "install-requested", runningId: installInProgress });
   if (installInProgress !== null) {
     console.log("[downloads-install] refused, already installing", JSON.stringify({
       requested: id,
@@ -4973,12 +5241,13 @@ ipcMain.handle("downloads-install", async (event, { id, version, onComplete, kee
     });
     if (!resolvedSevenZip?.path) return fail("7-Zip is required to install this download.", "no-7zip");
 
+    appLog.write("download-install", { id, stage: "extraction-started" });
     const extraction = await extractArchiveWithFallback({
       archivePath: item.filePath,
       finalPath: targetBase,
       containmentRoot: targetLibrary || path.dirname(path.resolve(targetBase)),
       sevenZipBin: resolvedSevenZip.path,
-      session: { canceled: false, cancelRequested: false },
+      session: { canceled: false, cancelRequested: false, downloadId: id },
       progressWindow: ownerWindow,
       useBundledRarExtractor:
         isRarArchivePath(item.filePath) && resolvedSevenZip.source === "bundled",
@@ -4988,6 +5257,7 @@ ipcMain.handle("downloads-install", async (event, { id, version, onComplete, kee
       notify: (text) => notify(text, 40),
       label: record.title || item.title || "",
     });
+    appLog.write("download-install", { id, stage: "extraction-finished" });
     let gamePath = extraction.finalPath || targetBase;
 
     // Archives routinely wrap everything in one folder. Flatten it, or every
@@ -5212,60 +5482,8 @@ ipcMain.handle("downloads-install", async (event, { id, version, onComplete, kee
 
     notify("", 100);
     // Background media fill for download mode. Fire and forget. The install
-    // result below returns now, images land as they finish. A failed
-    // download never fails the install. Promoted records already use the repair above.
-    if (!promotion && getMediaStorageMode() === "download") {
-      (async () => {
-        // Sync-safe lookup: a synchronous throw must not kill the fill.
-        let atlasId = null;
-        try {
-          atlasId = await GetAtlasIDbyRecord(recordId).catch(() => null);
-        } catch {
-          atlasId = null;
-        }
-        const sendToAllWindows = (channel, payload) => {
-          BrowserWindow.getAllWindows().forEach((win) => {
-            if (!win.isDestroyed()) win.webContents.send(channel, payload);
-          });
-        };
-        // Paced like every other download path. Without the configured delay
-        // this fires one game of unpaced requests, which is what gets a source
-        // rate-limited. The block set and toast match import and refresh runs.
-        const installMediaSettings = getMediaPerformanceSettings(getLiveConfig());
-        const installBlockedSources = new Set();
-        await downloadMediaForInstalledGame({
-          recordId,
-          atlasId: atlasId || recordId,
-          dataDir,
-          sourceOrder: getMetadataSourceOrder(),
-          getRemoteBannerUrl,
-          getRemotePreviewUrls,
-          getStoredBannerUrls,
-          getStoredPreviewUrls,
-          updateBanners,
-          updatePreviews,
-          inferSource: sourceFromRemoteUrl,
-          isVideoUrl,
-          requestDelayMs: installMediaSettings.mediaRequestDelayMs,
-          blockedSources: installBlockedSources,
-          onRateLimited: (source, retryAfterMs) => {
-            sendToAllWindows("media-rate-limited", { source, retryAfterMs });
-          },
-          onProgress: (current, total) => {
-            sendToAllWindows("game-details-import-progress", {
-              text: `Downloading images ${current}/${total}`,
-              progress: current,
-              total,
-            });
-          },
-          onDone: () => {
-            sendToAllWindows("game-updated", recordId);
-          },
-        });
-      })().catch((err) => {
-        console.warn("[downloads-install] background media download failed:", err?.message || err);
-      });
-    }
+    // result below returns now, images land as they finish.
+    if (!promotion) startBackgroundMediaFill(recordId, "downloads-install");
     // A declined replace is reported back so the renderer can say so. The new
     // version IS installed either way, so this is a notice rather than an error
     // — but the user asked for the old build to go, and silence about it not
@@ -5295,12 +5513,18 @@ ipcMain.handle("downloads-install", async (event, { id, version, onComplete, kee
       collectionWarning,
     };
   } catch (err) {
+    // A canceled password prompt leaves the verified download ready to install.
+    if (isImportCancelledError(err)) {
+      await downloadManager.setItemState(id, "ready", { error: "" });
+      return { success: false, canceled: true };
+    }
     console.error("downloads-install failed:", err);
     return fail(err.message || String(err), "unhandled");
   } finally {
     // Released on every path, including the early returns above — a lock left
     // set by a failed install would block every later one until a restart.
     installInProgress = null;
+    appLog.write("download-install", { id, stage: "install-lock-released" });
   }
 });
 
@@ -5312,6 +5536,7 @@ ipcMain.handle("downloads-install", async (event, { id, version, onComplete, kee
 // on the exported handler so the default export (registerImporterHandlers) is
 // unchanged. Not for production use.
 module.exports.__testables = {
+  libraryMoveDestination,
   clampInteger,
   getUrlHost,
   sanitizePathSegment,

@@ -5,6 +5,10 @@ const fs = require('fs')
 const crypto = require('crypto')
 const axios = require('axios')
 const sharp = require('sharp')
+// Carries the project URL so a site operator seeing this traffic can find out
+// what it is. Derived from package.json's publish config (see config/appRepo.js)
+// rather than written out, so it follows the repo when the project changes hands.
+const { userAgent: ATLAS_USER_AGENT } = require('./config/appRepo')
 
 const accountStore = require('./accounts/accountStore')
 
@@ -120,6 +124,25 @@ function hasMultiplePages(metadata) {
 // instead of decoding + re-encoding through sharp (which wastes CPU and, for
 // webp->webp, drops a second generation of lossy quality).
 const ALREADY_COMPRESSED_FORMATS = new Set(["webp", "avif"]);
+const ORIGINAL_STILL_EXTENSIONS = new Map([
+  ["avif", "avif"], ["webp", "webp"], ["jpeg", "jpg"], ["png", "png"], ["gif", "gif"],
+]);
+
+// Unlike a suffix or Content-Type, the parsed host identifies this CDN policy.
+function isF95Artwork(url) {
+  return url.hostname === "f95zone.to" || url.hostname.endsWith(".f95zone.to");
+}
+
+// libvips names the container, not the codec: AVIF comes back as format
+// "heif" with compression "av1", so checking for "avif" never matched and
+// every F95 image (AVIF behind .png/.jpg URLs) was transcoded to webp (#244).
+// HEIC (compression "hevc") stays on the re-encode path; Chromium cannot
+// display it.
+function compressedFormatOf(meta) {
+  const format = String(meta?.format || "").toLowerCase();
+  if (format === "heif" && String(meta?.compression || "").toLowerCase() === "av1") return "avif";
+  return format;
+}
 
 // Sentinel returned by conditionalFetchImage when the origin says 304 Not
 // Modified, so callers can skip all work for that asset.
@@ -131,10 +154,10 @@ const IMAGE_DOWNLOAD_TIMEOUT_MS = 30_000;
 // short-circuits to NOT_MODIFIED. Otherwise we return the bytes plus the
 // validators + a sha256 the caller can persist. When the origin sends no
 // validators, the caller can still compare content_length / content_hash.
-async function conditionalFetchImage(url, { cache, extraHeaders } = {}) {
+async function conditionalFetchImage(url, { cache, extraHeaders, requestOptions } = {}) {
   await assertLcMediaAllowed(url);
   const headers = {
-    "User-Agent": "Atlas/1.0 (+https://github.com/towerwatchman/Atlas)",
+    "User-Agent": ATLAS_USER_AGENT,
     Accept: "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
     ...(extraHeaders || {}),
   };
@@ -153,6 +176,7 @@ async function conditionalFetchImage(url, { cache, extraHeaders } = {}) {
     validateStatus: (status) =>
       (status >= 200 && status < 300) || status === 304 || status === 429 || status === 503,
     headers,
+    ...requestOptions,
   });
 
   if (response.status === 304) return { status: 304, notModified: NOT_MODIFIED };
@@ -194,94 +218,77 @@ async function conditionalFetchImage(url, { cache, extraHeaders } = {}) {
     bytes,
     validators: { etag, lastModified, contentLength, contentHash },
     unchangedByHash,
+    ...(response.headers?.["cf-mitigated"] === "challenge" ? { verificationRequired: true } : {}),
   };
 }
 
-// Decide how to get the source bytes onto disk as `destPath`. If the source is
-// already webp/avif and no wider than targetWidth, we write the original bytes
-// unchanged (no re-encode). Otherwise we resize (and, for already-webp sources,
-// re-encode near-losslessly to avoid a visible second-generation quality hit).
-async function encodeToWebp(imageBytes, destPath, targetWidth) {
+// Prefer a correctly named derivative, but read existing .webp cache entries
+// (including old AVIF passthrough files) without rewriting the user's cache.
+function findStillImage(basePath) {
+  for (const ext of ORIGINAL_STILL_EXTENSIONS.values()) {
+    const candidate = `${basePath}.${ext}`;
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+// Writes one or more still sizes from the same source. Use detected bytes,
+// not the source URL extension, to choose the name for the unchanged original.
+async function writeStillImages(imageBytes, targets, preserveSource = false) {
   let format = null;
   let width = null;
   try {
     const meta = await getImageMetadata(imageBytes);
-    format = String(meta?.format || "").toLowerCase();
+    format = compressedFormatOf(meta);
     width = Number(meta?.width) || null;
   } catch {
     /* fall through to a normal encode if metadata can't be read */
   }
 
-  const alreadyCompressed = ALREADY_COMPRESSED_FORMATS.has(format);
-  const withinTarget = width != null && width <= targetWidth;
-
-  // Best case: already an efficiently-compressed format at an acceptable size,
-  // so persist the bytes verbatim. Note the on-disk name still ends in .webp
-  // for avif sources, but the bytes are the original avif; sharp/renderer read
-  // by content, not extension, so this is safe and avoids a needless transcode.
-  if (alreadyCompressed && withinTarget) {
-    await fs.promises.writeFile(destPath, imageBytes);
-    return { reencoded: false };
-  }
-
-  const pipeline = sharp(imageBytes).resize({ width: targetWidth, withoutEnlargement: true });
-  if (format === "webp") {
-    // webp -> webp: near-lossless keeps the recompression from stacking loss.
-    await pipeline.webp({ nearLossless: true, quality: 90 }).toFile(destPath);
-  } else {
-    await pipeline.webp({ quality: 90 }).toFile(destPath);
-  }
-  return { reencoded: true };
-}
-
-// Encode the SAME source into multiple sizes while decoding it only once.
-// `targets` is an array of { destPath, targetWidth, skip }. Sharp lets us reuse
-// one decoded instance for many .resize().toFile() calls (via .clone()), so a
-// banner's _mc (1260) and _sc (600) no longer pay for two full decodes.
-// `skip:true` targets are left untouched (already-on-disk case). Falls back to
-// per-size encodeToWebp when the shared decode can't read the image.
-async function encodeToWebpSizes(imageBytes, targets, sharedMeta = null) {
-  const pending = targets.filter((t) => t && !t.skip);
-  if (pending.length === 0) return;
-
-  let format = null;
-  let width = null;
-  try {
-    const meta = sharedMeta || (await getImageMetadata(imageBytes));
-    format = String(meta?.format || "").toLowerCase();
-    width = Number(meta?.width) || null;
-  } catch {
-    /* fall through */
-  }
-  const alreadyCompressed = ALREADY_COMPRESSED_FORMATS.has(format);
-
-  // One decoded pipeline, cloned per output size.
-  let base;
-  try {
-    base = sharp(imageBytes);
-  } catch (err) {
-    // Decode failed up front — fall back to independent encodes so each target
-    // gets its own error handling.
-    for (const t of pending) await encodeToWebp(imageBytes, t.destPath, t.targetWidth);
-    return;
-  }
-
-  for (const t of pending) {
-    // Verbatim fast path per-size: already-compressed source within this
-    // target's width doesn't need a re-encode.
-    if (alreadyCompressed && width != null && width <= t.targetWidth) {
-      await fs.promises.writeFile(t.destPath, imageBytes);
+  const outputs = [];
+  const source = sharp(imageBytes);
+  for (const { basePath, targetWidth, existingPath } of targets) {
+    if (existingPath) {
+      outputs.push(existingPath);
       continue;
     }
-    const clone = base.clone().resize({ width: t.targetWidth, withoutEnlargement: true });
-    if (format === "webp") {
-      await clone.webp({ nearLossless: true, quality: 90 }).toFile(t.destPath);
+    // F95 can negotiate a different format for the same URL. Preserve any
+    // browser-supported original it actually sent, regardless of target width.
+    const passthroughExt = preserveSource ? ORIGINAL_STILL_EXTENSIONS.get(format)
+      : ALREADY_COMPRESSED_FORMATS.has(format) && width != null && width <= targetWidth ? format : null;
+    const filePath = `${basePath}.${passthroughExt || "webp"}`;
+    if (passthroughExt) {
+      await fs.promises.writeFile(filePath, imageBytes);
     } else {
-      await clone.webp({ quality: 90 }).toFile(t.destPath);
+      const clone = source.clone().resize({ width: targetWidth, withoutEnlargement: true });
+      await clone.webp(format === "webp" ? { nearLossless: true, quality: 90 } : { quality: 90 }).toFile(filePath);
     }
+    outputs.push(filePath);
   }
+  return outputs;
 }
 
+
+// Reuse older WebP downloads. Chromium can play GIF frames directly, so
+// copying them avoids holding a media refresh open for a full animation encode.
+async function saveAnimatedImage(imagePath, loadImageBytes) {
+  const base = `${imagePath}_animated`;
+  for (const ext of [".gif", ".webp"]) {
+    if (fs.existsSync(base + ext)) return { path: base + ext, existing: true };
+  }
+  const bytes = await loadImageBytes();
+  const metadata = await getImageMetadata(bytes, { animated: true });
+  if (!hasMultiplePages(metadata)) return null;
+  if (metadata.format === "gif") {
+    await fs.promises.writeFile(base + ".gif", bytes);
+    return { path: base + ".gif", existing: false };
+  }
+  await sharp(bytes, { animated: true })
+    .resize({ width: 1260, withoutEnlargement: true })
+    .webp({ quality: 90, effort: 4, loop: 0 })
+    .toFile(base + ".webp");
+  return { path: base + ".webp", existing: false };
+}
 
 async function downloadImages(
   recordId,
@@ -439,7 +446,9 @@ async function downloadImages(
     console.log(`Downloading banner from URL: ${bannerUrl}`);
     try {
       result.attempted++;
-      const ext = path.extname(new URL(bannerUrl).pathname).toLowerCase();
+      const parsedUrl = new URL(bannerUrl);
+      const preserveSource = isF95Artwork(parsedUrl);
+      const ext = path.extname(parsedUrl.pathname).toLowerCase();
       const baseName = buildBannerBaseName(bannerSource);
       const imagePath = path.join(imgDir, baseName);
       const relativePath = path.join(
@@ -453,8 +462,9 @@ async function downloadImages(
       // whether the source changed; a 304 lets us skip the whole asset. If a
       // derivative is missing we must fetch bytes regardless, so we don't send
       // validators in that case (they could yield a bodyless 304).
-      const bannerDerivativesPresent =
-        fs.existsSync(`${imagePath}_mc.webp`) && fs.existsSync(`${imagePath}_sc.webp`);
+      const existingHighRes = findStillImage(`${imagePath}_mc`);
+      const existingLowRes = findStillImage(`${imagePath}_sc`);
+      const bannerDerivativesPresent = existingHighRes && existingLowRes;
       let imageBytes;
       let downloaded = false;
       let bannerNotModified = false;
@@ -511,81 +521,50 @@ async function downloadImages(
         reportProgress();
       }
 
-      if (isPotentialAnimatedImage(ext)) {
+      if (!preserveSource && isPotentialAnimatedImage(ext)) {
         try {
-          const animatedWebpPath = `${imagePath}_animated.webp`;
-          const existedBefore = fs.existsSync(animatedWebpPath);
-          if (existedBefore) {
-            // Already have the animated derivative — don't decode every frame
-            // just to re-confirm it's animated. Register the existing file.
-            await verifyTrackedFile(animatedWebpPath, true);
-            await updateBanners(recordId, `${relativePath}_animated.webp`, "animated", bannerUrl);
+          const animation = await saveAnimatedImage(imagePath, loadImageBytes);
+          if (animation) {
+            const relative = `${relativePath}_animated${path.extname(animation.path)}`;
+            await verifyTrackedFile(animation.path, animation.existing);
+            await updateBanners(recordId, relative, "animated", bannerUrl);
             result.bannerRowsWritten++;
             result.downloaded++;
             imageProgress++;
             reportProgress();
-          } else {
-            await loadImageBytes();
-            // Single animated decode here decides frame count AND is reused by
-            // the encode below (sharp re-reads from bytes, but we avoid the
-            // earlier separate metadata pass on already-existing files).
-            const animatedMetadata = await getImageMetadata(imageBytes, {
-              animated: true,
-            });
-            if (hasMultiplePages(animatedMetadata)) {
-              await sharp(imageBytes, { animated: true })
-                .resize({ width: 1260, withoutEnlargement: true })
-                .webp({
-                  quality: 90,
-                  // effort 4 (was 6): 6 is sharp's slowest webp setting and is
-                  // the dominant cost for animated GIFs with many frames. 4 is
-                  // substantially faster with negligible size/quality change.
-                  effort: 4,
-                  loop: 0,
-                })
-                .toFile(animatedWebpPath);
-              await verifyTrackedFile(animatedWebpPath, false);
-              await updateBanners(recordId, `${relativePath}_animated.webp`, "animated", bannerUrl);
-              result.bannerRowsWritten++;
-              result.downloaded++;
-              imageProgress++;
-              reportProgress();
-            }
           }
         } catch (animatedErr) {
           if (imageLoadError) throw animatedErr;
           console.warn(
-            `Failed to create animated WebP banner for ${recordId}:`,
+            `Failed to save animated banner for ${recordId}:`,
             animatedErr,
           );
           result.errors.push(`Animated banner: ${animatedErr.message || animatedErr}`);
         }
       }
 
-      const highResPath = `${imagePath}_mc.webp`;
-      const highResExisted = fs.existsSync(highResPath);
-      const lowResPath = `${imagePath}_sc.webp`;
-      const lowResExisted = fs.existsSync(lowResPath);
-      if (!highResExisted || !lowResExisted) {
+      let highResPath = existingHighRes;
+      let lowResPath = existingLowRes;
+      if (!bannerDerivativesPresent) {
         await loadImageBytes();
-        // Decode the source once, emit both banner sizes from it.
-        await encodeToWebpSizes(imageBytes, [
-          { destPath: highResPath, targetWidth: 1260, skip: highResExisted },
-          { destPath: lowResPath, targetWidth: 600, skip: lowResExisted },
-        ]);
+        [highResPath, lowResPath] = await writeStillImages(imageBytes, [
+          { basePath: `${imagePath}_mc`, targetWidth: 1260, existingPath: existingHighRes },
+          { basePath: `${imagePath}_sc`, targetWidth: 600, existingPath: existingLowRes },
+        ], preserveSource);
       }
-      await verifyTrackedFile(highResPath, highResExisted);
-      await updateBanners(recordId, `${relativePath}_mc.webp`, "small", bannerUrl);
+      const highResRelative = `${relativePath}_mc${path.extname(highResPath)}`;
+      const lowResRelative = `${relativePath}_sc${path.extname(lowResPath)}`;
+      await verifyTrackedFile(highResPath, !!existingHighRes);
+      await updateBanners(recordId, highResRelative, "small", bannerUrl);
       result.bannerRowsWritten++;
-      result.localBannerPath = `${relativePath}_mc.webp`;
+      result.localBannerPath = highResRelative;
       result.downloaded++;
       imageProgress++;
       reportProgress();
 
-      await verifyTrackedFile(lowResPath, lowResExisted);
-      await updateBanners(recordId, `${relativePath}_sc.webp`, "large", bannerUrl);
+      await verifyTrackedFile(lowResPath, !!existingLowRes);
+      await updateBanners(recordId, lowResRelative, "large", bannerUrl);
       result.bannerRowsWritten++;
-      if (!result.localBannerPath) result.localBannerPath = `${relativePath}_sc.webp`;
       result.downloaded++;
       imageProgress++;
       reportProgress();
@@ -655,7 +634,9 @@ async function downloadImages(
     console.log(`Downloading screen ${i + 1} from URL: ${url}`);
     try {
       result.attempted++;
-      const ext = path.extname(new URL(url).pathname).toLowerCase();
+      const parsedUrl = new URL(url);
+      const preserveSource = isF95Artwork(parsedUrl);
+      const ext = path.extname(parsedUrl.pathname).toLowerCase();
       const baseName = buildPreviewBaseName(
         previewSource,
         appendPreviews ? appendPreviewIndex(previewSource) : i,
@@ -670,7 +651,7 @@ async function downloadImages(
 
       // Only send validators when the plain preview derivative already exists;
       // a missing derivative must fetch bytes unconditionally.
-      const previewDerivativePresent = fs.existsSync(`${imagePath}_pr.webp`);
+      const existingPreview = findStillImage(`${imagePath}_pr`);
       let imageBytes;
       let downloaded = false;
       let previewNotModified = false;
@@ -678,7 +659,7 @@ async function downloadImages(
       const loadImageBytes = async () => {
         if (imageLoadError) throw imageLoadError;
         if (!imageBytes && !previewNotModified) {
-          const cache = (getMediaSourceCache && previewDerivativePresent)
+          const cache = (getMediaSourceCache && existingPreview)
             ? await getMediaSourceCache(recordId, url)
             : null;
           const res = await conditionalFetchImage(url, {
@@ -728,62 +709,39 @@ async function downloadImages(
 
       let animatedPreviewSaved = false;
 
-      if (isPotentialAnimatedImage(ext)) {
+      if (!preserveSource && isPotentialAnimatedImage(ext)) {
         try {
-          const animatedPreviewPath = `${imagePath}_animated.webp`;
-          const existedBefore = fs.existsSync(animatedPreviewPath);
-          if (existedBefore) {
-            // Already have it — skip the full animated frame decode.
-            await verifyTrackedFile(animatedPreviewPath, true);
-            await updatePreviews(recordId, `${relativePath}_animated.webp`, url);
+          const animation = await saveAnimatedImage(imagePath, loadImageBytes);
+          if (animation) {
+            const relative = `${relativePath}_animated${path.extname(animation.path)}`;
+            await verifyTrackedFile(animation.path, animation.existing);
+            await updatePreviews(recordId, relative, url);
             result.previewRowsWritten++;
-            result.localPreviewPaths.push(`${relativePath}_animated.webp`);
+            result.localPreviewPaths.push(relative);
             animatedPreviewSaved = true;
             result.downloaded++;
-          } else {
-            await loadImageBytes();
-            const animatedMetadata = await getImageMetadata(imageBytes, {
-              animated: true,
-            });
-            if (hasMultiplePages(animatedMetadata)) {
-              await sharp(imageBytes, { animated: true })
-                .resize({ width: 1260, withoutEnlargement: true })
-                .webp({
-                  quality: 90,
-                  // effort 4 (was 6) — see the animated banner note above.
-                  effort: 4,
-                  loop: 0,
-                })
-                .toFile(animatedPreviewPath);
-              await verifyTrackedFile(animatedPreviewPath, false);
-              await updatePreviews(recordId, `${relativePath}_animated.webp`, url);
-              result.previewRowsWritten++;
-              result.localPreviewPaths.push(`${relativePath}_animated.webp`);
-              animatedPreviewSaved = true;
-              result.downloaded++;
-            }
           }
         } catch (animatedErr) {
           if (imageLoadError) throw animatedErr;
           console.warn(
-            `Failed to create animated WebP preview for ${recordId} from ${url}:`,
+            `Failed to save animated preview for ${recordId} from ${url}:`,
             animatedErr,
           );
           result.errors.push(`Animated preview ${i + 1}: ${animatedErr.message || animatedErr}`);
         }
       }
 
-      const targetPath = `${imagePath}_pr.webp`;
-      const targetExisted = fs.existsSync(targetPath);
-      if (!targetExisted) {
+      let targetPath = existingPreview;
+      if (!targetPath) {
         await loadImageBytes();
-        await encodeToWebp(imageBytes, targetPath, 1260);
+        [targetPath] = await writeStillImages(imageBytes, [{ basePath: `${imagePath}_pr`, targetWidth: 1260 }], preserveSource);
       }
-      await verifyTrackedFile(targetPath, targetExisted);
+      await verifyTrackedFile(targetPath, !!existingPreview);
       if (!animatedPreviewSaved) {
-        await updatePreviews(recordId, `${relativePath}_pr.webp`, url);
+        const previewRelative = `${relativePath}_pr${path.extname(targetPath)}`;
+        await updatePreviews(recordId, previewRelative, url);
         result.previewRowsWritten++;
-        result.localPreviewPaths.push(`${relativePath}_pr.webp`);
+        result.localPreviewPaths.push(previewRelative);
         result.downloaded++;
       }
       imageProgress++;
@@ -842,7 +800,7 @@ async function downloadImages(
         timeout: IMAGE_DOWNLOAD_TIMEOUT_MS,
         signal: AbortSignal.timeout(IMAGE_DOWNLOAD_TIMEOUT_MS),
         headers: withAuthCookie(url, {
-          "User-Agent": "Atlas/1.0 (+https://github.com/towerwatchman/Atlas)",
+          "User-Agent": ATLAS_USER_AGENT,
           Accept: isVideo
             ? "video/webm,video/mp4,video/*,*/*;q=0.8"
             : "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
@@ -859,9 +817,8 @@ async function downloadImages(
         }
         await verifyTrackedFile(localPath, existedBefore);
       } else if (!isVideo) {
-        localPath = `${imagePath}.webp`;
-        relativeAssetPath = `${relativePath}.webp`;
-        const existedBefore = fs.existsSync(localPath);
+        localPath = findStillImage(imagePath);
+        const existedBefore = !!localPath;
         if (!existedBefore) {
           // Derivative is absent, so fetch unconditionally (no validators) and
           // record fresh validators for next time.
@@ -872,7 +829,9 @@ async function downloadImages(
             markSourceRateLimited(assetSource, res.retryAfterMs);
             throw new RateLimitError(assetSource, res.retryAfterMs);
           }
-          await encodeToWebp(Buffer.from(res.bytes), localPath, getMediaAssetMaxWidth(asset.assetType));
+          [localPath] = await writeStillImages(Buffer.from(res.bytes), [
+            { basePath: imagePath, targetWidth: getMediaAssetMaxWidth(asset.assetType) },
+          ], isF95Artwork(parsedUrl));
           if (upsertMediaSourceCache && res.validators) {
             await upsertMediaSourceCache({
               recordId,
@@ -884,6 +843,7 @@ async function downloadImages(
             });
           }
         }
+        relativeAssetPath = `${relativePath}${path.extname(localPath)}`;
         await verifyTrackedFile(localPath, existedBefore);
         try {
           const metadata = await sharp(localPath).metadata();
@@ -958,9 +918,13 @@ module.exports = {
   buildMediaAssetBaseName,
   isPotentialAnimatedImage,
   getImageMetadata,
+  compressedFormatOf,
+  conditionalFetchImage,
   hasMultiplePages,
   sendImageDownloadProgress,
   ANIMATED_IMAGE_EXTENSIONS,
   normalizeImageSource,
   getMediaAssetMaxWidth,
 }
+
+module.exports.__testables = { writeStillImages }

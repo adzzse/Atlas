@@ -212,6 +212,7 @@ it.each([null, { record_id: 2, title: 'Second' }])('ignores a stale game fetch a
   let resolveGame
   const selectGame = vm.runInNewContext(`(${callback})`, {
     setShowSearchSidebar: () => {},
+    viewUnderDetailIsLiveRef: { current: true },
     withWishlistStates: (games) => games,
     wishlistIdentityKeys: new Set(),
     getLocalRecordIdForCatalogRow: () => null,

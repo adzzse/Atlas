@@ -3,7 +3,8 @@
 // ── Write lock ───────────────────────────────────────────────────────────────
 //
 // A SQLite connection has exactly ONE transaction. node-sqlite3 serializes
-// individual statements, so single writes are safe — but a logical transaction
+// individual statements, but even a single edit can join an unrelated
+// transaction and be lost if that writer rolls back. A logical transaction
 // spans several `await`s, and anything else issuing BEGIN/COMMIT inside that
 // window operates on the same transaction. The result:
 //
@@ -91,9 +92,9 @@ const activeWriteLockLabel = () => active
 // Convenience wrapper for the common shape: BEGIN, do work, COMMIT, ROLLBACK on
 // failure. `run` is the caller's own promisified db.run so this module stays
 // free of a dependency on the db singleton.
-const withTransaction = (label, run, fn) =>
+const withTransaction = (label, run, fn, { immediate = false } = {}) =>
   withWriteLock(label, async () => {
-    await run('BEGIN')
+    await run(immediate ? 'BEGIN IMMEDIATE' : 'BEGIN')
     try {
       const value = await fn()
       await run('COMMIT')
@@ -106,4 +107,19 @@ const withTransaction = (label, run, fn) =>
     }
   })
 
-module.exports = { withWriteLock, withTransaction, isWriteLockBusy, activeWriteLockLabel }
+// Scanner and media callers have a connection, not a promise-based runner.
+// Await each statement so a failed write rolls back before the next writer starts.
+const withDbTransaction = (label, db, fn) => {
+  const run = (sql, params = []) => new Promise((resolve, reject) => {
+    db.run(sql, params, (err) => err ? reject(err) : resolve())
+  })
+  return withTransaction(label, run, () => fn(run))
+}
+
+// Stop on the first failing statement so a failed copy can never reach DROP.
+const rebuildTable = (db, label, statements) =>
+  withDbTransaction(label, db, async run => {
+    for (const sql of statements) await run(sql)
+  })
+
+module.exports = { rebuildTable, withDbTransaction, withWriteLock, withTransaction, isWriteLockBusy, activeWriteLockLabel }

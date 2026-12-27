@@ -1,9 +1,9 @@
 <div align="center">
   <a href="https://atlas-gamesdb.com/">
-    <img height="180px" src="https://github.com/towerwatchman/Atlas/blob/main/src/assets/images/atlas_logo_full.svg" alt="atlas logo">
+    <img height="180px" src="https://github.com/The-Nautilus-Society/Atlas/blob/main/src/assets/images/atlas_logo_full.svg" alt="atlas logo">
   </a>
   
-<!--![GitHub release (with filter)](https://img.shields.io/github/v/release/towerwatchman/Atlas?style=flat&logo=github&logoColor=white&label=)-->
+<!--![GitHub release (with filter)](https://img.shields.io/github/v/release/The-Nautilus-Society/Atlas?style=flat&logo=github&logoColor=white&label=)-->
 [![React](https://img.shields.io/badge/-ReactJs-21222B?&logo=react&logoColor=8ED5FF&style=for-the-badge)](#)
 [![Windows](https://custom-icon-badges.demolab.com/badge/Windows-0078D6?logo=windows11&logoColor=white&style=for-the-badge)](#)
 [![Linux](https://img.shields.io/badge/Linux-FCC624?style=for-the-badge&logo=linux&logoColor=black)](#)
@@ -13,11 +13,11 @@
 
 <!--![Static Badge](https://img.shields.io/badge/-docs-green.svg?logo=Wikipedia)-->
 
-![GitHub Workflow Status (with event)](https://img.shields.io/github/actions/workflow/status/towerwatchman/Atlas/.github%2Fworkflows%2Fmain.yml?event=push&label=release&style=for-the-badge)
-![GitHub issues](https://img.shields.io/github/issues-raw/towerwatchman/Atlas?style=for-the-badge)
-![GitHub pull requests](https://img.shields.io/github/issues-pr-raw/towerwatchman/Atlas?style=for-the-badge)
-![GitHub all releases](https://img.shields.io/github/downloads/towerwatchman/Atlas/total?style=for-the-badge)
-<!--![GitHub Workflow Status (with event)](https://img.shields.io/github/actions/workflow/status/towerwatchman/Atlas/.github%2Fworkflows%2Fpr-test-build.yml?event=push&label=pr)-->
+![GitHub Workflow Status (with event)](https://img.shields.io/github/actions/workflow/status/The-Nautilus-Society/Atlas/.github%2Fworkflows%2Fmain.yml?event=push&label=release&style=for-the-badge)
+![GitHub issues](https://img.shields.io/github/issues-raw/The-Nautilus-Society/Atlas?style=for-the-badge)
+![GitHub pull requests](https://img.shields.io/github/issues-pr-raw/The-Nautilus-Society/Atlas?style=for-the-badge)
+![GitHub all releases](https://img.shields.io/github/downloads/The-Nautilus-Society/Atlas/total?style=for-the-badge)
+<!--![GitHub Workflow Status (with event)](https://img.shields.io/github/actions/workflow/status/The-Nautilus-Society/Atlas/.github%2Fworkflows%2Fpr-test-build.yml?event=push&label=pr)-->
 </div>
 
 #
@@ -56,14 +56,26 @@ A summary of planned features is listed below. We do not have a timeline for all
 - Steam support for games you already have installed via Steam.
 
 ## Download
-Grab the latest version from the [releases](https://github.com/towerwatchman/Atlas/releases) page. Once installed, Atlas will automatically notify you once there is a new version available. 
+Grab the latest version from the [releases](https://github.com/The-Nautilus-Society/Atlas/releases) page. Once installed, Atlas will automatically notify you once there is a new version available.
+
+### Windows Nightly manual update (temporary safety bridge)
+
+Atlas still checks for newer releases. Windows in-app installer activation is disabled in this Nightly because updating one portable installation could remove the program files of another registered installation ([#561](https://github.com/The-Nautilus-Society/Atlas/issues/561)). A per-installation staged updater is in development ([#567](https://github.com/The-Nautilus-Society/Atlas/issues/567)).
+
+1. Download the matching `Atlas-<version>-windows-x64.zip` and its `.sha256` file from the releases page for your channel. Fork builds use the [personal Fork releases](https://github.com/adzzse/Atlas/releases). Compare PowerShell `Get-FileHash -Algorithm SHA256 <downloaded-zip>` against the checksum.
+2. Close Atlas completely and make a separate private backup of your Atlas data folder. Extract the ZIP into a new temporary folder first.
+3. Copy the extracted application files into **only the installation you intend to update**, replacing application files with matching names. Keep the existing `data/`, `launchers/`, `portable.txt` marker (if present), and game folders. Do not delete or replace the parent installation directory. Do not run Setup as an in-app update.
+4. Start Atlas normally and confirm its version and library. If the application directory is protected by Windows permissions, copy with the account/permission needed for that directory; do not launch Atlas elevated.
+
+The ZIP contains application files only, not any user data. The installer remains available for initial installation. Linux update behavior is unchanged.
+
 
 ## Questions & Issues
 Please report any bugs by filing an issue. Please attach the log in the root of the Atlas directory.
 
 
 ## Roadmap
-All planned versions with their features are listed in the [milstones overview](https://github.com/towerwatchman/Atlas/milestones)
+All planned versions with their features are listed in the [milstones overview](https://github.com/The-Nautilus-Society/Atlas/milestones)
 
 ## Contributing
 

@@ -438,3 +438,20 @@ Nightly `.527` tắt Games+/AI+ theo mặc định. Tài khoản Plus đã xác 
 - AI assistance — **Codex (GPT-6)** gỡ xung đột trong `NIGHTLY.CHANGELOG.md`, `electron/ipc/games.js` và `src/components/detail/GameDetailPage.jsx`; sửa kiểm tra quyền trong `electron/ipc/lcLinks.js` và `electron/main.js`; viết hồi quy trong `tests/downloaded-banner-preference.test.js`, `tests/gamesplus-access.test.js`, `tests/lc-links-cache.test.js` và cập nhật note này.
 
 - Phạm vi runtime: dùng hồ sơ Electron tạm cho luồng nút chuột Windows. Chưa thử app đã cài, trình cài đặt/updater, tray thật, tài khoản LewdCorner hoặc CDN sống. Các hộp thoại chi tiết/link đang mở có thể giữ nội dung đã hiển thị tới lần tải lại dữ liệu; các yêu cầu mới kiểm tra quyền theo thiết lập hiện tại.
+
+## 11. Tích hợp Nightly 0.9.18 và chuyển upstream
+
+Mốc Nightly `d5dc14c20f13d3e7651f7efc5c9adbe5087c36c3`, xuất phát từ Fork `23e3f71` rồi áp dụng patch chuyển nguồn cập nhật. Upstream chính thức là [The-Nautilus-Society/Atlas](https://github.com/The-Nautilus-Society/Atlas). Merge thường giữ lịch sử của cả hai nhánh. Các mốc dùng URL cũ trong những mục trước là ghi chép lịch sử.
+
+| Phạm vi | Quyết định tích hợp |
+| --- | --- |
+| F01–F08, F20, F24 | Giữ ba baseline và nguồn publish Fork `adzzse/Atlas`, cảnh báo chuyển kênh và thông báo Nightly độc lập. Stable/Nightly dùng repo của org và provider theo platform. Windows giữ guard cài NSIS của upstream. Workflow Fork xuất thêm ZIP và checksum cho cập nhật thủ công. Nút phiên bản dùng UI changelog upstream và liên kết đúng theo build. |
+| F09–F10, F14 và Client Check (`23e3f71`) | Giữ refresh theo file còn thiếu, ảnh fallback và fill một lần sau promote. Nhận Steam art nhiều season, media fill sau Browse import, transaction xóa record và backup/restore SQLite. Ghép dọn các derivative sót sau khi SQL commit và giữ quy trình preview dọn cache của Fork. |
+| F11–F13, F16–F17 | Dùng mặc định và bộ lọc riêng theo view của Nightly với fallback đọc sort từ cấu hình Fork cũ. Giữ ẩn game collection, creator folders và preview đích cài. Giữ metric F95/LC tách riêng để Wishlist chọn giá trị cao hơn khi sort. |
+| F18–F22 | Giữ tray, pause media, Notification Center và badge VN. History dùng một hook, đóng Details về view đang mở và khôi phục scroll. Middle-click trên điều khiển release giữ thao tác riêng. Extension ưu tiên cửa sổ chính của Fork và nhận route mở thread upstream. |
+| F15, F23, F25–F26 và Details hậu .528 | Giữ chọn bản theo version ID, cài nhiều build/thread, UAC, gỡ local theo phiên bản, About mặc định, changelog F95, toolbar tùy biến, blacklist rule và context menu ảnh. Nhận launch profile, GOG/Steam theo từng bản, thông báo launch, mô hình import archive mới và chặn resolver trả kết quả quá muộn. Cập nhật cho game đã hoàn thành rồi gỡ cài vẫn được nhận diện. |
+
+Nightly thêm backup thư viện offline, lịch sử backup và restore kiểm chứng, launch options theo title trên Windows/Linux, sửa filter/sort khi đổi view và chuyển Windows sang ZIP cập nhật thủ công. Nightly đóng gói chữ ký ZIP của org cho nền tảng staged updater. Fork ZIP dùng checksum để người dùng kiểm tra trước khi chép runtime thủ công.
+
+- **Kiểm tra source đạt.** Node 22.20.0, `npm ci`, `npm run check` với thư mục TEMP có đường dẫn chuẩn, 309 file test, 3.031 passed và 13 skipped, renderer build thành công, kiểm tra diff sạch. Test fixture kiểm tra các đường Fork chính, gồm cài và mở đúng version, lịch sử, sort cũ, media, guard cập nhật và thao tác mở ZIP release.
+- **AI assistance — Codex (GPT-6).** Giải xung đột Git, ghép updater, cấu hình nguồn release, Windows ZIP workflow, ứng dụng và IPC/DB cùng các regression liên quan. Phần bổ sung Nightly còn lại đến từ upstream.

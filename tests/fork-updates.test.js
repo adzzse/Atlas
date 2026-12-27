@@ -18,6 +18,9 @@ function updaterContext(version = '0.9.9-fork.1') {
     app: { getVersion: () => version },
     appConfig: { Updates: { stableVersion: '0.9.8', nightlyVersion: '0.9.9-nightly.494', forkVersion: version } },
     autoUpdater,
+    appRepo: require('../electron/config/appRepo.js'),
+    upstreamRepo: require('../electron/config/upstreamRepo.json'),
+    PlatformUpdateProvider: class PlatformUpdateProvider {},
     activeAppUpdateBranch: null,
     lastUpdateStatus: { status: 'idle' },
     updateInfo: null,
@@ -50,7 +53,10 @@ describe('personal update channels', () => {
   ])('routes %s to its own feed and installed-version baseline', (branch, owner, channel, prerelease, baseline) => {
     const ctx = updaterContext()
     ctx.configureAppUpdateBranch(branch)
-    expect(ctx.autoUpdater.setFeedURL).toHaveBeenCalledWith({ provider: 'github', owner, repo: 'Atlas', channel })
+    const provider = branch === 'fork'
+      ? { provider: 'github' }
+      : { provider: 'custom', updateProvider: ctx.PlatformUpdateProvider }
+    expect(ctx.autoUpdater.setFeedURL).toHaveBeenCalledWith({ ...provider, owner, repo: 'Atlas', channel })
     expect(ctx.autoUpdater.channel).toBe(channel)
     expect(ctx.autoUpdater.allowPrerelease).toBe(prerelease)
     expect(ctx.autoUpdater.allowDowngrade).toBe(false)

@@ -31,6 +31,18 @@ const appImageEnv = () => ({
   HOME: '/home/u',
 })
 
+test('title launch options preserve the game path and quoted arguments', () => {
+  const game = String.raw`D:\Games\Dragon Blood\Game.exe`
+  const launcher = process.execPath
+  expect(le.resolveTitleLaunch({ execPath: game, launcher, parameters: '-run' })).toMatchObject({
+    command: launcher, args: ['-run', game],
+  })
+  expect(le.resolveTitleLaunch({ execPath: game, parameters: '--language "Japanese text"' })).toEqual({
+    command: game, args: ['--language', 'Japanese text'],
+  })
+  expect(le.resolveTitleLaunch({ execPath: game })).toBeNull()
+})
+
 beforeEach(() => le.resetWineCache())
 
 // The AppImage launch breaker: a game inheriting LD_LIBRARY_PATH pointed at
@@ -288,7 +300,7 @@ test('the emulator branch passes a working directory', () => {
   )
   // Anchored on getEmulatorForFile since the lookup gained a file-name pass;
   // the cwd contract this guards is the same either way.
-  const start = src.indexOf('const emulator = await getEmulatorForFile')
+  const start = src.indexOf('if (emulator === undefined) emulator = await getEmulatorForFile')
   expect(start).toBeGreaterThan(-1)
   const branch = src.slice(start, start + 900)
   expect(branch).toContain('resolveEmulatorLaunch')

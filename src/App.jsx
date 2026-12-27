@@ -7,6 +7,12 @@ import TopNav from './components/ui/TopNav.jsx'
 import AboutModal from './components/ui/AboutModal.jsx'
 import WelcomeTour from './components/ui/WelcomeTour.jsx'
 import WelcomePage, { WELCOME_SEEN_KEY } from './components/ui/WelcomePage.jsx'
+import ReleaseNotesModal from './components/ui/ReleaseNotesModal.jsx'
+import AppChangelog from './components/ui/AppChangelog.jsx'
+import AppUpdateControls from './components/ui/AppUpdateControls.jsx'
+import {
+  getReleaseNotes, markSeenVersion, readSeenVersion, shouldShowReleaseNotes,
+} from './utils/releaseNotes.js'
 import { atlasLogo } from './assets/icons/data.js'
 import coloredAtlasLogoUrl from './assets/images/atlas_logo_full.svg'
 import { getBannerTotalSize } from './components/library/bannerLayout/bannerLayoutSchema.js'
@@ -20,7 +26,6 @@ import { useCollections, UNCATEGORIZED_ID } from './hooks/useCollections.js'
 import { useEscapeKey } from './hooks/useEscapeKey.js'
 import { retainImage } from './utils/imageRetention.js'
 import { toMediaSrc } from './utils/mediaSrc.js'
-import { releaseUrlFor } from './utils/releaseUrl.js'
 import SearchBox from './components/search/SearchBox.jsx'
 import SearchSidebar from './components/search/SearchSidebar.jsx'
 import GameDetailPage from './components/detail/GameDetailPage.jsx'
@@ -38,7 +43,8 @@ import { useGames } from './hooks/useGames.js'
 import {
   builtInSavedFilters, defaultFilters, filterGamesWithState, normalizeFilterState, useFilters,
   setDefaultSearchFieldIds, resolveSearchFieldIds,
-  makeCatalogSearch, catalogParamsKey,
+  makeCatalogSearch, catalogParamsKey, browseEntryFilters, sortForSavedBrowseFilter,
+  loadViewDefault, rememberDefaultSort, saveViewDefault, useViewFilterMemory,
 } from './hooks/useFilters.js'
 import { DEFAULT_SEARCH_FIELD_IDS, normalizeSearchFieldIds } from './utils/searchFields.js'
 import { resolveMetadataSearch, resolveSearchTarget } from './utils/metadataSearch.js'
@@ -47,25 +53,20 @@ import useF95ChangelogRefresh from './hooks/useF95ChangelogRefresh.js'
 import { useWindowState } from './hooks/useWindowState.js'
 import { useMouseShortcuts } from './hooks/useMouseShortcuts.js'
 import { useViewHistory } from './hooks/useViewHistory.js'
+import { uncoversViewUnderDetail } from './lib/navigationHistory.js'
 import { useTheme } from './theme/ThemeProvider.jsx'
 import { useBannerTemplate } from './theme/BannerTemplateProvider.jsx'
-import { getGameTitle, normalizeGameForRenderer } from './utils/gameDisplay.js'
+import { normalizeGameForRenderer } from './utils/gameDisplay.js'
 import { getWishlistIdentityKey, withWishlistStates } from './utils/wishlistIdentity.js'
 import {
   buildWishlistPayload, canToggleWishlist, isGameInstalled,
 } from './utils/wishlistPayload.js'
 import { shouldRefetchCatalog } from './utils/wishlistRefresh.js'
-import {
-  getViewSortPreference,
-  loadViewSortPreferences,
-  saveViewSortPreferences,
-  updateViewSortPreference,
-} from './utils/viewSortPreferences.js'
-import { formatPercent, formatProgressNumber, sanitizePercentText } from './utils/formatPercent.js'
+import { formatProgressNumber, sanitizePercentText } from './utils/formatPercent.js'
 import { BROWSE_MODE_ENABLED } from './features.js'
 import { watchWindowMedia } from './utils/windowMedia.js'
 import {
-  comboFromEvent, readBindings, buildShortcutIndex, settingsPageActionId,
+  comboFromEvent, readBindings, buildShortcutIndex, settingsPageActionId, shouldClearFiltersOnKey,
 } from './lib/keyboardShortcuts.js'
 import { settingsIcons } from './components/settings/settingsIcons.js'
 
@@ -111,25 +112,6 @@ const sanitizeProgressState = (progress = {}) => ({
   text: sanitizePercentText(progress.text),
 })
 
-const sanitizeFooterToastText = (value, source) => {
-  const raw = String(value || '')
-  const formatted = sanitizePercentText(raw)
-  if (formatted !== raw) {
-    try {
-      if (globalThis.localStorage?.getItem('atlasDebugFooterToastPercent') === 'true') {
-        console.debug('footer-toast percent formatted', {
-          source,
-          raw,
-          formatted,
-        })
-      }
-    } catch {
-      // Debug logging is best-effort only.
-    }
-  }
-  return formatted
-}
-
 export class AppErrorBoundary extends Component {
   constructor(props) {
     super(props)
@@ -168,6 +150,7 @@ export class AppErrorBoundary extends Component {
 const App = () => {
   useEffect(() => watchWindowMedia(), [])
   const [selectedGame, setSelectedGame] = useState(null)
+  const [startupViewRestored, setStartupViewRestored] = useState(false)
   const [sidebarMode, setSidebarMode] = useState(SIDE_PANEL_MODES.GAMES)
   const [libraryMode, setLibraryMode] = useState('local')
   // Where detail-view metadata clicks land ('browse' default). Shift-click
@@ -203,7 +186,6 @@ const App = () => {
       shadowEnabled: layout?.shadow?.enabled === true,
     }
   }, [selectedBannerTemplate])
-  const [importStatus, setImportStatus] = useState({ text: '', progress: 0, total: 0 })
   const [importProgress, setImportProgress] = useState({ text: '', progress: 0, total: 0 })
   const [dbUpdateStatus, setDbUpdateStatus] = useState({ text: '', progress: 0, total: 0 })
   const [refreshLibraryModalOpen, setRefreshLibraryModalOpen] = useState(false)
@@ -246,6 +228,18 @@ const App = () => {
   const [showWelcome, setShowWelcome] = useState(false)
   const ageNeedsPromptRef = useRef(false)
   const startTourAfterAgeRef = useRef(false)
+  // "What's New" modal. Opens at most once per version, and only when
+  // release-notes.json has an entry for the version actually running -- see
+  // utils/releaseNotes.js for the rule and why each clause of it is there.
+  //
+  // The gate is held in state rather than read inline because both of its
+  // inputs arrive asynchronously and from different places: `enabled` from
+  // config.ini (the bootstrap effect below) and the running version from
+  // useWindowState(). Deciding before both have landed would read a missing
+  // version as "no notes for this version" and never show the modal at all.
+  const [releaseNotesGate, setReleaseNotesGate] = useState(null)
+  const [releaseNotes, setReleaseNotes] = useState(null)
+  const [releaseNotesOpen, setReleaseNotesOpen] = useState(false)
 
   const gridRef = useRef(null)
   const gameGridRef = useRef(null)
@@ -258,10 +252,6 @@ const App = () => {
   const lastFetchedCatalogParamsKeyRef = useRef(null)
   const pendingLibraryScrollTopRestoreRef = useRef(null)
   const dbUpdateRunningRef = useRef(false)
-  const viewSortPreferencesRef = useRef(null)
-  if (!viewSortPreferencesRef.current) {
-    viewSortPreferencesRef.current = loadViewSortPreferences()
-  }
   const showGameList = sidebarMode === SIDE_PANEL_MODES.GAMES
   const showSavedFilters = sidebarMode === SIDE_PANEL_MODES.SAVED_FILTERS
   const showLibrarySidebar = showGameList || showSavedFilters
@@ -362,28 +352,15 @@ const App = () => {
   const showSearchSidebarInView = showSearchSidebar && libraryView !== 'downloads'
 
   const {
-    activeFilters, handleFilterChange, handleResetFilters,
+    activeFilters, handleFilterChange,
     filteredGames: localFilteredGames, installedGameCount, uninstalledGameCount,
   } = useFilters(games, includeUninstalledRef, fetchGames, setSelectedGame, {
     collectionIdsByRecord,
     hiddenCollectionIds,
-    initialFilters: getViewSortPreference(viewSortPreferencesRef.current, 'local'),
   })
-  const persistViewSort = useCallback((mode, filters) => {
-    const current = getViewSortPreference(viewSortPreferencesRef.current, mode)
-    const nextPreferences = updateViewSortPreference(viewSortPreferencesRef.current, mode, filters)
-    const next = getViewSortPreference(nextPreferences, mode)
-    if (!next || (current?.sort === next.sort && current?.sortDirection === next.sortDirection)) return
-    viewSortPreferencesRef.current = saveViewSortPreferences(nextPreferences)
-  }, [])
-  const applyViewSort = useCallback((mode, filters = {}) => {
-    const savedSort = getViewSortPreference(viewSortPreferencesRef.current, mode)
-    handleFilterChange(savedSort ? { ...filters, ...savedSort } : filters)
-  }, [handleFilterChange])
-  const handleViewFilterChange = useCallback((filters) => {
-    handleFilterChange(filters)
-    persistViewSort(libraryMode, filters)
-  }, [handleFilterChange, libraryMode, persistViewSort])
+
+  const rememberGrid = libraryView === 'grid' && !activeSavedFilterId && !activeFilters.collectionIds.length
+  const filtersForView = useViewFilterMemory(rememberGrid ? libraryMode : null, activeFilters)
   const [collectionModal, setCollectionModal] = useState(null)
   const [collectionModalBusy, setCollectionModalBusy] = useState(false)
   const [collectionModalError, setCollectionModalError] = useState('')
@@ -402,7 +379,9 @@ const App = () => {
     for (const game of games) if (game) map.set(Number(game.record_id), game)
     return map
   }, [games])
+  const viewUnderDetailIsLiveRef = useRef(true)
   const selectGame = useCallback((game, restoring = false) => {
+    if (!restoring) viewUnderDetailIsLiveRef.current = true
     const selected = withWishlistStates([game], wishlistIdentityKeys)[0] || game
     setSelectedGame(selected)
     if (!selected) return
@@ -443,7 +422,17 @@ const App = () => {
   }, [wishlistIdentityKeys])
 
   // Replay view state directly so opening a page again does not reset its filters.
-  const applySnapshot = useCallback((snapshot, canBrowse = browseAvailableRef.current, savedFilters = userSavedFilters) => {
+  const applySnapshot = useCallback((snapshot, canBrowse = browseAvailableRef.current, savedFilters = userSavedFilters, fromBoot = false) => {
+    if (!fromBoot && uncoversViewUnderDetail(snapshot, {
+      detailOpen: Boolean(selectedGame),
+      viewIsLive: viewUnderDetailIsLiveRef.current,
+    }) && (canBrowse || snapshot.view !== 'browse')) {
+      pendingLibraryScrollTopRestoreRef.current = libraryScrollTopRef.current || 0
+      setSelectedGame(null)
+      return
+    }
+    viewUnderDetailIsLiveRef.current = snapshot.view !== 'detail'
+
     // Older detail snapshots lack the origin mode. Wishlist rows carry their
     // own id, while other metadata-only rows must still pass the Browse gate.
     let targetMode = snapshot.mode
@@ -468,8 +457,8 @@ const App = () => {
       handleFilterChange(snapshot.filters)
     } else {
       const savedFilter = [...builtInSavedFilters, ...savedFilters].find((filter) => filter.id === savedFilterId)
-      applyViewSort(mode, {
-        ...defaultFilters,
+      handleFilterChange({
+        ...loadViewDefault(savedFilterId === 'builtin-favorites' ? 'favorites' : mode),
         ...savedFilter?.filters,
         collectionIds: savedFilter?.filters?.collectionIds ?? (!blocked && snapshot.collectionId ? [snapshot.collectionId] : []),
       })
@@ -485,7 +474,7 @@ const App = () => {
       const restored = game.isMetadataOnly ? game : gamesByRecordId.get(Number(game.record_id)) ?? game
       selectGame(restored, true)
     }
-  }, [applyViewSort, fetchWishlistGames, gamesByRecordId, handleFilterChange, selectGame, userSavedFilters])
+  }, [fetchWishlistGames, gamesByRecordId, handleFilterChange, selectGame, selectedGame, userSavedFilters])
 
   const navigationSnapshot = useMemo(() => {
     const collectionId = activeFilters.collectionIds?.[0] ?? null
@@ -507,7 +496,7 @@ const App = () => {
       filters: activeFilters,
     }
   }, [activeFilters, activeSavedFilterId, libraryMode, libraryView, selectedGame])
-  const { restoreOnBoot, handleGoBack, handleGoForward } = useViewHistory(navigationSnapshot, applySnapshot)
+  const { restoreOnBoot, handleGoBack, handleGoForward, handleBackToView } = useViewHistory(navigationSnapshot, applySnapshot)
 
   // Which records the bulk dialog will touch, and the tags already present
   // across them. The "remove" field suggests from the latter rather than the
@@ -582,16 +571,8 @@ const App = () => {
   // loading relies on; re-filtering client-side would shift indices and
   // break that alignment, in addition to being redundant work).
   const wishlistFilteredGames = useMemo(
-    () =>
-      filterGamesWithState(wishlistWithState, {
-        ...activeFilters,
-        includeUninstalled: true,
-        installState: 'all',
-        updateAvailable: false,
-        multipleInstalledVersions: false,
-        browseDateRange: 'any',
-      }),
-    [wishlistWithState, activeFilters],
+    () => filterGamesWithState(wishlistWithState, activeFilters, { gamesByRecordId }),
+    [wishlistWithState, activeFilters, gamesByRecordId],
   )
   const filteredGames =
     libraryMode === 'catalog'
@@ -608,7 +589,7 @@ const App = () => {
   const expectedLibraryCount = libraryStats?.games || 0
   const libraryIsLoading =
     libraryMode === 'wishlist'
-      ? wishlistLoading
+      ? wishlistLoading || gamesLoading
       : libraryMode === 'local' && (gamesLoading || collectionsLoading)
   // The fetch finished, returned nothing, and yet the database reports records.
   // Deliberately NOT folded into the spinner condition above: that would spin
@@ -647,13 +628,14 @@ const App = () => {
         : 'Games'
 
   const { isMaximized, version, handleWindowStateChanged, loadVersion } = useWindowState()
-  const { theme, layout, accentBarEnabled, filterSidebarSide, filterSidebarMode, logoVariant } = useTheme()
+  const { layout, accentBarEnabled, filterSidebarSide, filterSidebarMode, logoVariant } = useTheme()
   const isTopNav = layout === 'topnav'
   // The Favorites nav button is a filtered LOCAL view (built-in saved
   // filter), not its own libraryMode — so its active state must track that
   // filter being applied, not libraryMode === 'local' (which is the normal
   // library too, and made the button look permanently active).
   const favoritesActive = activeSavedFilterId === 'builtin-favorites' && libraryMode === 'local'
+  const viewDefaultMode = favoritesActive ? 'favorites' : libraryMode
   // Active on the tile screen AND while viewing inside a collection, since
   // both are "you are in collections" as far as the button is concerned.
   const collectionsActive =
@@ -662,80 +644,19 @@ const App = () => {
 
   const toast = useToast()
   const { progress: changelogProgress, refresh: refreshF95Changelogs, stop: stopF95Changelogs } = useF95ChangelogRefresh(toast)
-  const {
-    appUpdateNotice, setAppUpdateNotice, appUpdateActionBusy,
-    handleUpdateStatus, handleAppUpdateAction,
-  } = useAppUpdate(setDbUpdateStatus)
-  const appUpdateNoticeText =
-    sanitizeFooterToastText(
-      appUpdateNotice.status === 'downloading' &&
-      appUpdateNotice.percent !== undefined &&
-      appUpdateNotice.percent !== null
-        ? `Downloading Atlas update: ${formatPercent(appUpdateNotice.percent)}`
-        : appUpdateNotice.text,
-      'app-update-message',
-    )
-  const appUpdateActionLabel = sanitizeFooterToastText((() => {
-    if (appUpdateNotice.status === 'installing') return 'Installing update...'
-    if (appUpdateNotice.status === 'downloaded') return 'Install and restart'
-    if (appUpdateNotice.status === 'downloading') return 'Downloading...'
-    if (appUpdateNotice.status === 'checking') return 'Checking...'
-    if (['error', 'package_not_ready', 'not-available'].includes(appUpdateNotice.status)) {
-      return 'Check for updates'
-    }
-    return 'Download and install'
-  })(), 'app-update-action')
-  const isAppUpdateActionDisabled =
-    (appUpdateActionBusy && appUpdateNotice.status !== 'downloaded') ||
-    ['downloading', 'checking', 'installing'].includes(appUpdateNotice.status)
-
-  // Bridge the app-update notice into the toast system (replaces the old
-  // full-width bottom bar). One toast, updated in place by id as the update
-  // transitions checking -> downloading -> downloaded -> installing. It stays
-  // sticky (no auto-dismiss) because it carries the install/restart action;
-  // dismissing hides it and syncs the underlying notice state.
-  useEffect(() => {
-    if (!appUpdateNotice.visible) {
-      toast.dismiss('app-update')
-      return
-    }
-    const variant =
-      ['error', 'package_not_ready'].includes(appUpdateNotice.status) ? 'error'
-        : appUpdateNotice.status === 'not-available' ? 'success'
-        : appUpdateNotice.status === 'downloaded' ? 'success'
-        : 'info'
-    // Show the action button only for states where it does something useful.
-    const actionableStatuses = ['available', 'downloaded', 'error', 'package_not_ready', 'not-available']
-    const showAction = actionableStatuses.includes(appUpdateNotice.status)
-    // Routine checks and their up-to-date result need no attention badge.
-    const isRoutineCheck = appUpdateNotice.status === 'checking' || appUpdateNotice.status === 'not-available'
-    toast.notify({
-      id: 'app-update',
-      ...(isRoutineCheck ? { read: true } : {}),
-      variant,
-      title: 'Atlas Update',
-      message: appUpdateNoticeText,
-      progress: appUpdateNotice.status === 'downloading' && appUpdateNotice.percent != null
-        ? Number(appUpdateNotice.percent)
-        : null,
-      action: showAction ? {
-        label: appUpdateActionLabel,
-        onClick: handleAppUpdateAction,
-        busy: isAppUpdateActionDisabled,
-        disabled: isAppUpdateActionDisabled,
-      } : null,
-      dismissible: true,
-      // When the user closes the toast, hide the underlying notice too so the
-      // effect doesn't immediately recreate it.
-      onDismiss: () => setAppUpdateNotice((n) => ({ ...n, visible: false })),
-      // Transient informational states auto-dismiss; actionable/progress ones stay.
-      duration: ['not-available'].includes(appUpdateNotice.status) ? 8000 : 0,
-    })
-  }, [
-    appUpdateNotice.visible, appUpdateNotice.status, appUpdateNotice.percent,
-    appUpdateNoticeText, appUpdateActionLabel, isAppUpdateActionDisabled,
-    handleAppUpdateAction, toast,
-  ])
+  const { appUpdateNotice, appUpdateActionBusy, checkAppUpdate, handleUpdateStatus, handleAppUpdateAction } = useAppUpdate(setDbUpdateStatus)
+  const [changelogView, setChangelogView] = useState(null)
+  const updateControls = (
+    <AppUpdateControls
+      version={version}
+      notice={appUpdateNotice}
+      busy={appUpdateActionBusy}
+      onChangelog={() => setChangelogView({})}
+      onWhatsNew={(target) => setChangelogView({ target })}
+      onCheck={checkAppUpdate}
+      onUpdate={handleAppUpdateAction}
+    />
+  )
 
   // Show a dismissible warning toast when an image source gets rate-limited
   // during import/refresh. Downloads from that source pause for the rest of the
@@ -854,26 +775,21 @@ const App = () => {
   // first. Closing without a history entry would leave Forward with nothing
   // to return to.
   const handleDetailBack = useCallback(() => {
-    if (handleGoBack()) return
+    if (handleBackToView()) return
     goBackToLibrary()
-  }, [handleGoBack, goBackToLibrary])
+  }, [handleBackToView, goBackToLibrary])
 
   const goHome = useCallback(() => {
     setLibraryMode('local')
     setLibraryView('grid')
-    // Inlined rather than calling clearCollectionFilter(), which is declared
-    // further down. Restore Library's own sort instead of inheriting Wishlist.
-    applyViewSort('local', activeSavedFilterId ? defaultFilters : { collectionIds: [] })
-    // If a built-in/saved filter is applied (e.g. Favorites, which is a
-    // filtered local view rather than its own libraryMode), clear it and
-    // reset to the default library — otherwise "go home"/Library would
-    // leave the still-filtered subset showing and you couldn't get back to
-    // the full library.
-    if (activeSavedFilterId) {
+    if (activeSavedFilterId || libraryMode !== 'local' || libraryView !== 'grid' || activeFilters.collectionIds.length) {
       setActiveSavedFilterId('')
+      handleFilterChange(libraryMode === 'catalog'
+        ? browseEntryFilters(activeFilters, filtersForView('local'))
+        : filtersForView('local'))
     }
     goBackToLibrary()
-  }, [goBackToLibrary, activeSavedFilterId, applyViewSort])
+  }, [goBackToLibrary, activeSavedFilterId, libraryMode, libraryView, filtersForView, activeFilters, handleFilterChange])
 
 
   // ── Collection handlers ────────────────────────────────────────────────────
@@ -921,12 +837,13 @@ const App = () => {
     setSelectedGame(null)
     setLibraryView('grid')
     setActiveSavedFilterId('')
-    applyViewSort('local', {
+    handleFilterChange({
+      ...loadViewDefault('local'),
       collectionIds: [String(collection.id)],
       includeUninstalled: true,
       installState: 'all',
     })
-  }, [applyViewSort])
+  }, [handleFilterChange])
 
   const clearCollectionFilter = useCallback(() => {
     handleFilterChange({ collectionIds: [] })
@@ -1014,7 +931,7 @@ const App = () => {
 
   // Keep optimistic updates here, then let the main process handle actions
   // that also need to work from the keyboard shortcuts.
-  const runGameContextAction = useCallback((data) => {
+  const runGameContextAction = useCallback(async (data) => {
     if (data.action === 'toggleWishlist') {
       // Optimistic UI: flip the identity key and detail-panel flag before the
       // DB round-trip. The grid row updates in place through the existing
@@ -1050,7 +967,9 @@ const App = () => {
       })
       return
     }
-    return window.electronAPI.runContextAction?.(data)
+    const result = await window.electronAPI.runContextAction?.(data)
+    if (data.action === 'launch' && result?.warning) toast.warning('Launch notice', { message: result.warning })
+    return result
   }, [toast])
 
   // Grid cards can supply artwork while tree rows use the same game actions.
@@ -1072,6 +991,32 @@ const App = () => {
     // than leaving it pending and firing on some unrelated later navigation.
     else setPendingRatingRecordId(null)
   }, [pendingRatingRecordId, selectedGame?.record_id, gamesByRecordId, selectGame])
+
+  // Subscribe before draining the cold-start target so a request arriving
+  // between startup and subscription is handled on either path.
+  useEffect(() => {
+    if (!startupViewRestored || !window.electronAPI.onExtensionThreadAvailable) return
+    const openThread = async () => {
+      try {
+        const target = await window.electronAPI.takeExtensionThread()
+        if (!target) return
+        if (target.error) throw new Error(target.error)
+        if (target.catalogRef && !browseAvailableRef.current) throw new Error('Browse is unavailable.')
+        const game = target.recordId
+          ? await window.electronAPI.getGame(target.recordId)
+          : (await window.electronAPI.getCatalogEntry(target.catalogRef))?.game
+        if (!game) throw new Error('No matching title in Atlas.')
+        setLibraryMode(target.recordId ? 'local' : 'catalog')
+        setLibraryView('grid')
+        selectGame(game)
+      } catch (err) {
+        toast.error('Open in Atlas', { message: err.message })
+      }
+    }
+    const unsubscribe = window.electronAPI.onExtensionThreadAvailable(openThread)
+    openThread()
+    return unsubscribe
+  }, [startupViewRestored, selectGame, toast])
 
   const refreshDetailGame = useCallback((recordId) => {
     refreshGame(recordId)
@@ -1230,7 +1175,7 @@ const App = () => {
     if (!browseAvailable) {
       setLibraryMode('local')
       setSelectedGame(null)
-      applyViewSort('local')
+      handleFilterChange(filtersForView('local'))
       return
     }
     const enteringFreshly = libraryMode !== 'catalog'
@@ -1238,21 +1183,12 @@ const App = () => {
     setSelectedGame(null)
 
     if (enteringFreshly) {
-      // Browse should always open with no filters active — the full
-      // catalog — rather than inheriting whatever filters were active in
-      // the Library view (most commonly the local library's
-      // installed-only default, or a saved filter someone left applied).
-      // This also clears any saved-filter selection so Browse never opens
-      // pre-narrowed to "your library" by accident.
-      // handleMetadataSearch bypasses this reset with its own full filter
-      // state, so a future restore-remembered-filters here must not run
-      // after an explicit detail jump.
+      // Restore Browse's criteria before dispatching its first query.
       setActiveSavedFilterId('')
-      const browseFilters = normalizeFilterState({
-        ...defaultFilters,
-        includeUninstalled: true,
-        installState: 'all',
-      })
+      // The search text and fields are kept (#196); see browseEntryFilters.
+      const browseFilters = libraryMode === 'local'
+        ? browseEntryFilters(catalogQueryFilters, filtersForView('catalog'))
+        : filtersForView('catalog')
       // Built by the SAME helper the debounced reset effect uses. Hand-rolling
       // `{text, type}` here left out `fields`, so the pre-marked key never
       // matched the one the effect computed, the guard below never fired, and
@@ -1278,11 +1214,11 @@ const App = () => {
     browseAvailable,
     catalogQueryFilters,
     catalogSearch,
+    filtersForView,
     catalogTotal,
     fetchCatalogGames,
     handleFilterChange,
     libraryMode,
-    applyViewSort,
   ])
 
   const loadWishlistIdentities = useCallback(() => {
@@ -1303,30 +1239,23 @@ const App = () => {
     setLibraryMode('wishlist')
     setLibraryView('grid')
     setSelectedGame(null)
-    applyViewSort('wishlist')
+    if (libraryMode !== 'wishlist') {
+      setActiveSavedFilterId('')
+      handleFilterChange(filtersForView('wishlist'))
+    }
     Promise.all([fetchWishlistGames(), loadWishlistIdentities()])
       .catch((err) => console.error('Failed to open wishlist:', err))
-  }, [applyViewSort, fetchWishlistGames, loadWishlistIdentities])
+  }, [fetchWishlistGames, loadWishlistIdentities, libraryMode, handleFilterChange, filtersForView])
 
   const openFavorites = useCallback(() => {
     setLibraryView('grid')
-    const favoriteFilters = normalizeFilterState({
-      ...defaultFilters,
-      favoritesOnly: true,
-      includeUninstalled: true,
-      installState: 'all',
-    })
     setLibraryMode('local')
     setSelectedGame(null)
     setActiveSavedFilterId('builtin-favorites')
-    // Deliberately does NOT touch the side panel. Favourites is a filter over
-    // the local library, not a distinct view like Wishlist or Browse, so it has
-    // no business rearranging panels the user has set. It previously forced the
-    // games list open via setAndPersistSidePanelMode, which also WROTE that to
-    // settings -- so a user who kept the list hidden had it reopened, and the
-    // change stuck across restarts.
-    applyViewSort('local', favoriteFilters)
-  }, [applyViewSort])
+    // Favourites is a filter over the local library, not a distinct view, so it
+    // must not rearrange the panels the user has set.
+    handleFilterChange(loadViewDefault('favorites'))
+  }, [handleFilterChange])
 
   const handleWishlistChanged = useCallback(async (result = {}, sourceGame = null) => {
     const identityKey = result.identityKey || getWishlistIdentityKey(sourceGame || result.entry || {})
@@ -1364,7 +1293,7 @@ const App = () => {
   }, [selectedGame, showSearchSidebar, setAndPersistFilterSidebar])
 
   const handleSearchChange = useCallback((text) => {
-    setActiveSavedFilterId('')
+    // Searching within a preset must not turn its next sort into a default.
     handleFilterChange({ text })
   }, [handleFilterChange])
 
@@ -1373,7 +1302,7 @@ const App = () => {
   // span installed and uninstalled alike (see openCollection), and the fetch
   // key is pre-marked exactly like browseCatalog does so the debounced effect
   // below does not immediately refetch the same query.
-  // Future per-view filter memory must yield to this jump: it establishes the
+  // Per-view filter memory must yield to this jump: it establishes the
   // full filter state up front, so restoring remembered filters on the mode
   // switch would wipe the just-applied value.
   const handleMetadataSearch = useCallback((payload = {}) => {
@@ -1407,23 +1336,33 @@ const App = () => {
   }, [browseAvailable, detailClickSearchMode, fetchCatalogGames, handleFilterChange, setAndPersistFilterSidebar])
 
   const resetFilters = useCallback(() => {
-    setActiveSavedFilterId('')
+    if (!favoritesActive) setActiveSavedFilterId('')
     pendingLibraryScrollTopRestoreRef.current = 0
     libraryScrollTopRef.current = 0
     setResetInputSignal((n) => n + 1)
-    if (libraryMode === 'catalog') {
-      // "Reset" in Browse mode should mean the whole catalog, not the
-      // local library's installed-only default — otherwise resetting
-      // filters while browsing collapses the view back down to just your
-      // installed titles instead of showing everything.
-      handleFilterChange({ ...defaultFilters, includeUninstalled: true, installState: 'all' })
-    } else {
-      handleResetFilters()
-      persistViewSort(libraryMode, defaultFilters)
-    }
+    handleFilterChange(loadViewDefault(viewDefaultMode))
     gridRef.current?.recomputeGridSize?.()
     gridRef.current?.forceUpdate?.()
-  }, [handleResetFilters, handleFilterChange, libraryMode, persistViewSort])
+  }, [handleFilterChange, viewDefaultMode, favoritesActive])
+
+  // The dedicated sort controls are the only automatic writer of defaults.
+  const handleSortChange = (changes) => {
+    const next = { ...activeFilters, ...changes }
+    if (!rememberDefaultSort(viewDefaultMode, favoritesActive ? '' : activeSavedFilterId, next)) {
+      toast.error('Could not remember the default sort')
+    }
+    handleFilterChange(changes)
+  }
+
+  const handleSaveViewDefault = (filters) => {
+    if (!saveViewDefault(viewDefaultMode, filters)) {
+      toast.error('Could not save the default filter')
+      return false
+    }
+    resetFilters()
+    toast.success(filters ? 'Default filter saved' : 'Default filter criteria cleared')
+    return true
+  }
 
   const loadSavedFilters = useCallback(() => {
     return window.electronAPI
@@ -1461,18 +1400,21 @@ const App = () => {
 
   const applySavedFilter = useCallback((filter) => {
     if (!filter) return
-    const nextFilters = normalizeFilterState(filter.filters)
+    const nextFilters = filter.id === 'builtin-favorites' && libraryMode === 'local'
+      ? loadViewDefault('favorites')
+      : normalizeFilterState(filter.filters)
+    if (libraryMode === 'catalog' && !filter.builtIn) {
+      nextFilters.browseSort = sortForSavedBrowseFilter(filter, activeFilters.browseSort)
+    }
     pendingLibraryScrollTopRestoreRef.current = 0
     libraryScrollTopRef.current = 0
     setSelectedGame(null)
     setActiveSavedFilterId(filter.id || '')
     if (filter.id === 'builtin-wishlist') {
       setLibraryMode('catalog')
-    } else {
-      persistViewSort(libraryMode, nextFilters)
     }
     handleFilterChange(nextFilters)
-  }, [handleFilterChange, libraryMode, persistViewSort])
+  }, [handleFilterChange, libraryMode, activeFilters.browseSort])
 
   const deleteSavedFilter = useCallback(async (filter, action = 'request') => {
     if (!filter?.id || filter.builtIn) return
@@ -1604,16 +1546,12 @@ const App = () => {
       return
     }
     if (choice === 'client') {
-      // Straight into the existing footer-toast flow rather than a new dialog.
-      // handleAppUpdateAction already owns every branch of this — checking,
-      // downloading, "package not ready", the install-and-restart step — and a
-      // second entry point would be a second copy of that state machine.
-      handleAppUpdateAction()
+      checkAppUpdate()
       return
     }
     if (choice === 'changelogs') refreshF95Changelogs()
     if (choice === 'games') setUpdateAllOpen(true)
-  }, [handleAppUpdateAction, refreshF95Changelogs])
+  }, [checkAppUpdate, refreshF95Changelogs])
 
   const confirmLibraryRefresh = useCallback(async (mode) => {
     if (refreshLibraryBusy) return
@@ -1693,6 +1631,67 @@ const App = () => {
     window.addEventListener('atlas:library-changed', onChanged)
     return () => { cancelled = true; window.removeEventListener('atlas:library-changed', onChanged) }
   }, [])
+
+  // Decides whether the "What's New" modal opens, once both the running version
+  // and the config gate are known. Runs once per launch: the seen-version is
+  // written on the same pass, so a re-render cannot reopen it.
+  useEffect(() => {
+    if (!version || !releaseNotesGate) return
+    const notes = getReleaseNotes(version)
+    if (!notes) return
+
+    const show = shouldShowReleaseNotes({
+      version,
+      seenVersion: readSeenVersion(window.localStorage),
+      isFirstRun: releaseNotesGate.isFirstRun,
+      enabled: releaseNotesGate.enabled,
+    })
+
+    if (show) {
+      setReleaseNotes(notes)
+      setReleaseNotesOpen(true)
+      return
+    }
+
+    // Not shown, but still marked seen on a first run. Without this the modal
+    // would be suppressed during the welcome sequence and then ambush the user
+    // on their second launch, which reads as a bug rather than as a greeting.
+    if (releaseNotesGate.isFirstRun) markSeenVersion(version, window.localStorage)
+  }, [version, releaseNotesGate])
+
+  // Dismissal is what marks the version seen. Deliberately not done at open
+  // time: a crash or a force-quit while the modal is up should leave the notes
+  // unread rather than silently consumed.
+  const handleReleaseNotesClose = useCallback(() => {
+    setReleaseNotesOpen(false)
+    if (version) markSeenVersion(version, window.localStorage)
+  }, [version])
+
+  // The modal's own checkbox writes straight to config.ini, so the choice holds
+  // for the next update rather than only for this session.
+  const handleToggleReleaseNotesOnStartup = useCallback((nextEnabled) => {
+    setReleaseNotesGate((prev) => (prev ? { ...prev, enabled: nextEnabled } : prev))
+    window.electronAPI.getConfig?.()
+      .then((config) => window.electronAPI.saveSettings({
+        ...config,
+        Interface: {
+          ...(config?.Interface || {}),
+          showReleaseNotesOnStartup: nextEnabled,
+        },
+      }))
+      .catch((err) => console.error('Failed to persist release notes preference:', err))
+  }, [])
+
+  // Reopen the running version's notes from the About modal. Does NOT clear the
+  // seen marker: this is a deliberate re-read, not an unread notice, so it must
+  // not cause the modal to reappear at the next launch.
+  const handleShowReleaseNotes = useCallback(() => {
+    const notes = getReleaseNotes(version)
+    if (!notes) return
+    setAboutOpen(false)
+    setReleaseNotes(notes)
+    setReleaseNotesOpen(true)
+  }, [version])
 
   // Replay the welcome tour from the About modal.
   const replayWelcomeTour = () => {
@@ -1781,6 +1780,15 @@ const App = () => {
         } catch {
           welcomeSeen = false
         }
+        // Captured here because this is where config.ini is already in hand.
+        // isFirstRun piggybacks on welcomeSeen rather than getting its own flag:
+        // "has never seen the welcome page" is the same population as "has
+        // nothing to catch up on".
+        setReleaseNotesGate({
+          enabled: config?.Interface?.showReleaseNotesOnStartup ?? true,
+          isFirstRun: !welcomeSeen,
+        })
+
         if (!welcomeSeen) {
           // Brand-new user (or one who has never seen the welcome page):
           // show the welcome page first; the age prompt (if needed) and the
@@ -1828,6 +1836,7 @@ const App = () => {
         setSidebarMode(SIDE_PANEL_MODES.GAMES)
         restoreOnBoot(false)
       })
+      .finally(() => setStartupViewRestored(true))
 
     fetchGames(true, { skipPathValidation: true }).then(() => {
       window.electronAPI.getConfig()
@@ -1910,14 +1919,6 @@ const App = () => {
       }
     }
 
-    // The post-boot stale-exec repair changed exec_path on one or more versions,
-    // which flips their installed/missing state. Re-read rather than leave the
-    // grid showing badges that are now wrong.
-    const handleLibraryExecPathsRepaired = (summary) => {
-      console.log(`Stale executable repair updated ${summary?.repaired || 0} version(s); refreshing library`)
-      fetchGames(false, { skipPathValidation: true })
-    }
-
     const handleLibraryValidationProgress = (progress) => {
       if (progress?.error) { console.error('Library validation error:', progress.error); return }
       if (progress?.total) {
@@ -1948,10 +1949,6 @@ const App = () => {
     // so it can't safely read the latest libraryMode from a stale closure;
     // refreshing all three lists is cheap and keeps each one correct
     // whenever the user does switch to it.
-    const handleSearchDefaultsChanged = (_event, payload) => {
-      applyDefaultSearchFields(payload?.defaultFields)
-    }
-
     const handleMetadataChanged = () => {
       fetchGames()
       if (browseAvailableRef.current) {
@@ -1974,6 +1971,11 @@ const App = () => {
     // row from it. loadWishlistIdentities() above has already re-read the DB,
     // so this also reverts an optimistic flip whose write failed.
     const handleWishlistUpdated = async (payload) => {
+      if (payload?.source === 'asset-processing') {
+        const entries = await fetchWishlistGames()
+        setSelectedGame(current => entries.find(entry => entry.record_id === current?.record_id) || current)
+        return
+      }
       await Promise.all([
         fetchWishlistGames(),
         loadWishlistIdentities(),
@@ -2037,8 +2039,6 @@ const App = () => {
     window.electronAPI.onGameUpdated(handleGameUpdated)
     window.electronAPI.onGameDeleted(handleGameDeleted)
     window.electronAPI.onLibraryValidationProgress?.(handleLibraryValidationProgress)
-    const removeExecRepairListener =
-      window.electronAPI.onLibraryExecPathsRepaired?.(handleLibraryExecPathsRepaired)
     window.electronAPI.onImportComplete(handleImportComplete)
     // The import wizard closes as soon as an import starts, so failures are
     // reported here rather than in a window that's already gone.
@@ -2115,7 +2115,6 @@ const App = () => {
       if (typeof removeMetadataListener === 'function') removeMetadataListener()
       if (typeof removeClickModeListener === 'function') removeClickModeListener()
       if (typeof removeNsfwListener === 'function') removeNsfwListener()
-      if (typeof removeExecRepairListener === 'function') removeExecRepairListener()
       if (typeof removeImportFailedListener === 'function') removeImportFailedListener()
       if (typeof removeCollectionCreateListener === 'function') removeCollectionCreateListener()
       if (typeof removeCollectionRenameListener === 'function') removeCollectionRenameListener()
@@ -2189,20 +2188,24 @@ const App = () => {
 
   // Main narrows the list, so a mode change has to refetch; lastSeenRef
   // keeps every other fetchGames() reading the same mode.
-  const libraryLastSeenFetchedRef = useRef(null)
   useEffect(() => {
-    const mode = activeFilters.lastSeen || null
+    if (libraryMode === 'catalog') return
+    // Wishlist needs linked records even when Library was showing only new titles.
+    const mode = libraryMode === 'local' ? activeFilters.lastSeen || null : null
+    if (mode === lastSeenRef.current) return
     lastSeenRef.current = mode
-    if (libraryMode !== 'local' || mode === libraryLastSeenFetchedRef.current) return
-    libraryLastSeenFetchedRef.current = mode
     fetchGames()
   }, [activeFilters.lastSeen, libraryMode, fetchGames, lastSeenRef])
 
+  // activeFilters is a trigger too: a saved filter or reset that keeps the same
+  // result count queues a scroll to the top, and until it runs onScroll stops
+  // recording, so Back from a detail page restored the top instead.
   useEffect(() => {
     if (selectedGame) return
     restoreLibraryScrollIfNeeded()
   }, [
     selectedGame,
+    activeFilters,
     filteredGames.length,
     bannerSize.bannerHeight,
     showLibrarySidebar,
@@ -2219,11 +2222,25 @@ const App = () => {
       // Modified Backspace belongs to the configurable shortcut handler.
       if (event.defaultPrevented || event.repeat || comboFromEvent(event)) return
       event.preventDefault()
+      // Same exit as the page's Back button and Esc, so all three land on the
+      // view under the page and keep history in step.
       handleDetailBack()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [selectedGame, handleDetailBack])
+
+  // Escape / Backspace on a grid returns to the unfiltered view (#148).
+  // Bubble phase, so overlays and the detail page's back key run first.
+  useEffect(() => {
+    const handleClearKey = (event) => {
+      if (!shouldClearFiltersOnKey(event, { selectedGame, libraryView, isTextInput: isTextInputTarget(event.target) })) return
+      event.preventDefault()
+      resetFilters()
+    }
+    window.addEventListener('keydown', handleClearKey)
+    return () => window.removeEventListener('keydown', handleClearKey)
+  }, [selectedGame, libraryView, resetFilters])
 
   // Bindings arrive at boot and again whenever Settings saves them. The
   // preload subscription returns an unsubscribe scoped to this window.
@@ -2434,14 +2451,7 @@ const App = () => {
                     onOpenDownloads={openDownloads}
                     downloadsActive={libraryView === 'downloads'}
                   />
-                  <button
-                    type="button"
-                    onClick={() => window.electronAPI?.openExternalUrl?.(releaseUrlFor(version))}
-                    title="Go to Release Page"
-                    className="text-text text-xs whitespace-nowrap hover:text-accent hover:underline transition-colors cursor-pointer bg-transparent border-none p-0"
-                  >
-                    Version: {version} <span style={{ color: 'Goldenrod' }}>β</span>
-                  </button>
+                  {updateControls}
                 </div>
               </>
             ) : (
@@ -2495,14 +2505,7 @@ const App = () => {
                   <path d="M11 10.75C11 10.336 11.336 10 11.75 10L12.25 10C12.664 10 13 10.336 13 10.75L13 16.25C13 16.664 12.664 17 12.25 17L11.75 17C11.336 17 11 16.664 11 16.25L11 10.75Z" />
                 </svg>
               </button>
-              <button
-                type="button"
-                onClick={() => window.electronAPI?.openExternalUrl?.(releaseUrlFor(version))}
-                title="Go to Release Page"
-                className="text-text text-xs mr-4 hover:text-accent hover:underline transition-colors cursor-pointer bg-transparent border-none p-0"
-              >
-                Version: {version} <span style={{ color: 'Goldenrod' }}>β</span>
-              </button>
+              {updateControls}
             </div>
           )}
         </div>
@@ -2581,11 +2584,14 @@ const App = () => {
               activeFilters={activeFilters}
               isCatalogMode={libraryMode === 'catalog'}
               isWishlistMode={libraryMode === 'wishlist'}
+              isFavoritesMode={favoritesActive}
               userSavedFilters={userSavedFilters}
               mode="inline"
               side="left"
               onSearchChange={handleSearchChange}
-              onFilterChange={handleViewFilterChange}
+              onFilterChange={handleFilterChange}
+              onSortChange={handleSortChange}
+              onSaveViewDefault={handleSaveViewDefault}
               onResetFilters={resetFilters}
               onSavedFilterSaved={handleSavedFilterSaved}
               activeSavedFilterId={activeSavedFilterId}
@@ -2699,6 +2705,7 @@ const App = () => {
           >
           {selectedGame ? (
             <GameDetailPage
+              key={selectedGame.record_id}
               game={selectedGame}
               onOpenUpdate={openUpdateModal}
               onBack={handleDetailBack}
@@ -2921,11 +2928,14 @@ const App = () => {
             activeFilters={activeFilters}
             isCatalogMode={libraryMode === 'catalog'}
             isWishlistMode={libraryMode === 'wishlist'}
+            isFavoritesMode={favoritesActive}
             userSavedFilters={userSavedFilters}
             mode="inline"
             side="right"
             onSearchChange={handleSearchChange}
-            onFilterChange={handleViewFilterChange}
+            onFilterChange={handleFilterChange}
+            onSortChange={handleSortChange}
+            onSaveViewDefault={handleSaveViewDefault}
             onResetFilters={resetFilters}
             onSavedFilterSaved={handleSavedFilterSaved}
             activeSavedFilterId={activeSavedFilterId}
@@ -2945,11 +2955,15 @@ const App = () => {
             activeFilters={activeFilters}
             isCatalogMode={libraryMode === 'catalog'}
             isWishlistMode={libraryMode === 'wishlist'}
+            isFavoritesMode={favoritesActive}
             userSavedFilters={userSavedFilters}
             mode="overlay"
             side={filterSidebarSide}
+            hasNavRail={!isTopNav}
             onSearchChange={handleSearchChange}
-            onFilterChange={handleViewFilterChange}
+            onFilterChange={handleFilterChange}
+            onSortChange={handleSortChange}
+            onSaveViewDefault={handleSaveViewDefault}
             onResetFilters={resetFilters}
             onSavedFilterSaved={handleSavedFilterSaved}
             activeSavedFilterId={activeSavedFilterId}
@@ -2981,22 +2995,6 @@ const App = () => {
                 Update {formatProgressNumber(
                   Math.min(Math.floor(Math.max(dbUpdateStatus.progress, 0)) + 1, dbUpdateStatus.total),
                 )}/{formatProgressNumber(dbUpdateStatus.total)}
-              </span>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {importStatus.text && (
-        <div className="absolute bottom-[60px] left-1/2 transform -translate-x-1/2 w-[600px] bg-primary flex items-center justify-center p-2 z-[1500]">
-          <div className="flex items-center w-[540px]">
-            <span className="w-[300px] text-[10px] text-text">{importStatus.text}</span>
-            <div className="relative w-[300px]">
-              <div className="h-[15px] bg-progressBackground rounded overflow-hidden">
-                <div className="h-full bg-progressForeground" style={{ width: `${(importStatus.progress / importStatus.total) * 100}%` }}></div>
-              </div>
-              <span className="absolute inset-0 flex items-center justify-center text-[10px] text-text">
-                File {formatProgressNumber(importStatus.progress, { clamp: false })}/{formatProgressNumber(importStatus.total, { clamp: false })}
               </span>
             </div>
           </div>
@@ -3072,10 +3070,6 @@ const App = () => {
         onCancel={importProgress.text ? cancelImport : stopF95Changelogs}
         cancelLabel={importProgress.text ? 'Cancel Import' : 'Stop after current'}
       />
-
-      {/* App-update notice is now shown via the toast system (see the
-          appUpdateNotice -> toast bridge effect above), replacing the old
-          full-width bottom bar. */}
 
       {/* Footer — position:fixed, same reasoning as the header above: it
           escapes the root div's own rounded clip, so it needs its own
@@ -3154,11 +3148,29 @@ const App = () => {
         onClose={() => setAboutOpen(false)}
         version={version}
         onReplayTour={replayWelcomeTour}
+        onShowReleaseNotes={getReleaseNotes(version) ? handleShowReleaseNotes : undefined}
       />
 
       <WelcomeTour
         open={showWelcomeTour}
         onClose={handleWelcomeTourClose}
+      />
+
+      {changelogView && (
+        <AppChangelog
+          view={changelogView}
+          installed={version}
+          onClose={() => setChangelogView(null)}
+          onCheck={() => { setChangelogView(null); checkAppUpdate() }}
+        />
+      )}
+
+      <ReleaseNotesModal
+        open={releaseNotesOpen}
+        notes={releaseNotes}
+        showOnStartup={releaseNotesGate?.enabled ?? true}
+        onToggleShowOnStartup={handleToggleReleaseNotesOnStartup}
+        onClose={handleReleaseNotesClose}
       />
 
       <UpdateModal
@@ -3205,6 +3217,7 @@ const App = () => {
         blocked={
           Boolean(updateModalGame) || refreshLibraryModalOpen || libraryUpdateModalOpen ||
           updateAllOpen || aboutOpen || showWelcomeTour || showWelcome || nsfwPromptOpen ||
+          releaseNotesOpen ||
           Boolean(collectionModal) || Boolean(pendingCollectionDelete) || Boolean(bulkTagTarget)
         }
         onInstalled={(result) => {

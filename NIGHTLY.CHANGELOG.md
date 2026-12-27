@@ -47,6 +47,184 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 - Optional Minimize to tray keeps Atlas and its background tasks running, with Open Atlas/Exit tray actions and paused hidden-window videos. Closing Atlas still exits.
 - Collections can opt into creator folders for future installs/imports. Install and import forms can select a collection and preview the destination; other games keep the configured library structure.
 - Collections can now hide their member games from the main Library through a right-click checkbox. Hidden members remain installed and still appear when any containing collection is opened.
+## Unreleased
+
+- Publish each complete Nightly platform independently, uploading and verifying packages before exposing that platform's manifest. If the latest release is incomplete for this OS, look for the newest ready package on the chosen channel (#507).
+
+- Add Settings > Database backup controls for manual backup on next startup, backup history, configurable retention and verified database-only restore with a mandatory rollback backup (#319).
+
+- Add opt-in Ed25519 signing for Windows staged-update packages, verifying the archive and complete runtime inventory before publication. A dedicated Atlas signing key and native activation testing are still required (#567).
+
+- Windows: temporarily require a manual ZIP update to protect separate Atlas installations. The legacy installer update path is refused before removing another installation; signed staged replacement is under development (#561, #567).
+
+- Add a cold maintenance-mode private rollback archive with verified raw library database and configuration; use `--atlas-library-backup` while Atlas is closed. Settings, automatic retention and live restore integration remain under development (#319).
+
+- Share trusted launch dispatch, destructive title confirmations and Steam artwork matching rules; make SQLite test setup deterministic (#562, #563, #565, #566).
+
+- Remove eight unused interface components and obsolete code in the renderer and Electron processes.
+
+- Count folder setup toward the two-download limit and show a retryable failure if Atlas cannot prepare the download folder (#551).
+
+- Keep each imported GOG version's product ID and use Galaxy when the scanner offers Launch via GOG without an executable (#552, #553).
+
+- Keep the current Library filter after startup repairs and ignore late responses from earlier searches (#554, #555). Apply Wishlist filters using linked Library versions (#556).
+
+- Preserve collection memberships when merging duplicate titles (#557) and keep the previous settings if a save fails (#558).
+
+- Keep retained archives when removing completed downloads from the list (#547) and use manually selected files without deleting them on retry (#548).
+
+- Preserve local versions when checking whether a mapped Steam game has finished installing (#549).
+
+- Keep the left filter overlay clear of the navigation rail and use the theme accent for the selected top navigation label (#177).
+
+- Restore the last-used Library, Browse and Wishlist filters when switching views in the same window (#151).
+
+- Find Library titles with mixed version playstates under each matching filter (#245).
+
+- Prevent the same link from being added twice to the active download queue (#313).
+
+- Configure a Windows launcher and arguments per title under Properties → Versions, including Locale Emulator for translated games.
+- Open a manually mapped F95 thread from the Detail Website button when the title has no stored website (#235).
+
+- Clear the navigation button glow after using Settings or Updates (#228).
+
+- Refresh previews for all mapped Steam seasons, including seasons whose metadata has never been cached (#222).
+
+- Skip Steam trailer manifests when choosing a screenshot to replace a failed banner (#206).
+
+- Resolve Steam library logos from app-info when the store omits the logo and the usual CDN filenames are missing (#275).
+
+- Fetch missing Steam artwork metadata when saving a manual mapping in Download mode (#84).
+
+- Restore the saved version when reopening a Library title from a stale tile (#215).
+
+- Keep downloaded animated GIF banners and previews in their original format to avoid a slow conversion (#229).
+
+- Speed up Update Matches in large importer scans by batching progress updates (#114).
+
+- Avoid listing downloaded screenshots twice when older preview rows lack their source URLs (#415).
+
+- Sort Wishlist titles by current likes, community ratings, and thread updates. Show sort options that apply to saved titles (#336).
+
+- Open the Library detail from Wishlist when a saved entry matches a local title (#336).
+
+- Show the poster for the selected Steam version in the About panel (#307).
+
+- Use the mapped Steam game for screenshot downloads when the catalog still links a different app (#223).
+
+- **Browse (#465)** The date slider counts today as the first day and displays the selected range consistently across time zones and daylight-saving changes.
+
+- **Bulk import (#230)** Compact archive versions use the matched catalog label when their release digits agree, keeping older builds distinct.
+
+- **Extension (#513)** Open Atlas on a forum thread now opens the matching Library or Browse title, including when launching Atlas on Windows.
+
+- **Updates (#411)** A title installed at v0.08 or v0.08 Demo now shows an available update to v0.1.
+
+- **Steam (#303)** Installing a second Steam version now updates its own library path so it can be launched.
+
+- **Imports (#305)** Dropping a Windows game EXE into Browse or a local title also copies its sibling files and folders.
+
+- Import Steam seasons with a shared, unambiguous F95 thread under the existing title and keep the Steam app ID on each version (#224).
+
+- Keep the next queued install prompt open when the previous install finishes.
+
+- Record download completion, install prompt waits and extraction stages in the application log.
+
+- Navigate back with middle click and record mouse shortcuts by name (#520).
+- **Imports (#230)** Recognize zero-major versions such as 0-6-7 and v2-0.43 in filenames. Match a compact build such as v0331 to a catalog label only when the digits agree.
+- **Browse (#231)** Installing a local game from Browse now fetches missing artwork in Download mode.
+- **Properties (#289)** Show readable release dates in the source preview and reset confirmation.
+- **Imports (#413)** Password-protected archives now prompt for a password. Retry or cancel without leaving the archive locked.
+- **Scanner (#155)** Manually resized columns retain their widths when the scanner reopens.
+- Resolve pixeldrain.net share links and flag HTML responses before installation.
+- Show Gofile direct-file shares in the update dialog.
+- Preserve search between Library and Browse (#196), let banner layouts control the install-state badge and its colors (#346), and apply compatible saved sort orders in Browse (#352).
+
+- **Linux (#523)** Set global Wine/Proton runner and managed-prefix defaults in Settings > Emulators, discover versions from chosen folders, and override them per title. Existing emulator mappings, native launches and previously created prefixes are retained.
+
+- **Library (#424)** Prevent new titles from reusing deleted game IDs or pre-existing artwork folders. Title removal and deletion offer an unchecked option to remove leftover artwork, while retaining folders still referenced by other titles.
+
+- **Linux (#523)** Per-title native, Wine and Proton launch profiles are available from the Play dropdown, with persistent prefixes, arguments, working directory and optional Gamescope. The existing emulator setup and Automatic launch behavior remain unchanged.
+
+- **Navigation (#92)** Leaving a game page with Back, Esc or Backspace returns to the Library or Browse grid it was opened from, with its sort, saved filter and scroll position as they were. Back no longer steps through every title opened in a row first; mouse Back and Ctrl+Left still go one page at a time.
+
+- **Database (#519)** Windows artwork repair avoids leaving its own image handles open while deleting a successfully replaced original, and reports why any old copies were retained. Previously retained files are not removed automatically.
+
+- **Database (#519)** Bulk artwork repair restores a missing mapped F95 file only if F95 is the preferred available source for that cover or screenshot. It keeps the original filename stem and uses the downloaded format.
+
+- **Database (#519)** Bulk F95 artwork repair can upgrade existing F95 files, but only adds screenshots when F95 is the preferred available screenshot source. Covers are not imported as screenshots. Locked old files get one safe removal retry.
+
+- **Media (#519)** Directly mapped F95 titles use their current AtlasDB artwork in normal refreshes and imports. Wishlist F95 artwork follows the synced catalog without overriding another provider’s saved art.
+
+- **Database (#519)** F95 artwork repair now uses the synced AtlasDB artwork list used by normal media downloads, without opening each forum thread. Sync AtlasDB before checking for newly cataloged artwork.
+
+- **Database (#519)** Bulk F95 artwork repair checks saved AVIF and GIF attachments before fetching, skips byte-identical copies, and remembers the forum’s screenshot order without overriding custom sorting.
+
+- **Database (#519)** F95Zone artwork repair skips lightbox thumbnails and low-resolution copies, keeps higher-resolution originals, and shows why a refresh stopped early.
+
+- **Database** F95Zone artwork repair uses Atlas’s browser session and offers a single window for user verification if the site asks.
+
+- **Database** F95Zone artwork repair reuses format results from the last 24 hours for unchanged files, including when a previous run was blocked by sign-in. Progress and results survive navigating away from Database settings.
+
+- **Database** Asset Processing distinguishes a read-only format scan from repair and shows progress through saved artwork and the refresh queue.
+
+- **Updates (#34)** The in-app changelog shows one card per published release, with a date, channel, installed badge, GitHub link, and a filter for notes from the installed version onward.
+
+- **Database** Asset Processing audits local F95Zone images, refreshes artwork for Library and Wishlist titles, and keeps each old image until a verified original AVIF is saved. Newly found artwork is added without scanning Browse.
+
+- **Updates (#34)** The version opens the in-app changelog, right-click checks for updates, and middle-click opens the installed release. The header update box offers an Update button and What’s New since the installed build.
+
+- **Filters (#92)** Library, Browse, Wishlist, and Favorites remember their default sort and direction. Save tags and other criteria as the view default without changing saved presets.
+
+- **Importer (#207)** The Scan Scheme list has a JDownloader 2 preset for F95 package names such as `Completed - Title [v1.0] [Creator]`.
+- **Library (#206)** When a banner fails to load (common on LewdCorner), the tile shows the game's first preview instead of staying empty.
+- **Theme (#261)** A translucent banner side panel now shows the page behind it instead of a dark box.
+- **Filters (#149)** The multiple-installed-versions filter takes a number, so you can show games with at least 3 installed versions.
+- **Filters (#111)** Quick Filters can hide favorites and hide games with updates available.
+- **Filters (#348)** A new Version Source section filters the Library by where installed versions came from: local import, Steam, GOG or itch.io. Each source can be included or excluded.
+- **Game details (#197)** Update / Import Files has a Use latest version checkbox that files the import under the catalog's latest version string.
+- **Game details (#259)** Add Version in the Versions tab can delete the source archive after import.
+- **Media (#84)** In Download mode, linking a title to an Atlas entry or saving its manual ids now downloads, in the background, any art the new link brings that is not stored yet.
+- **Database (#232)** After a full snapshot from the server is applied, older update files in the updates folder are deleted.
+
+- **Media (#244)** F95 artwork downloads keep the original AVIF, JPEG, PNG, WebP, or GIF bytes at full size, using the detected format rather than the URL's suffix. Existing cached files still work. Other providers keep the existing resize policy.
+- **Media (#275)** Steam logos use the current library logo from the Steam store API, so newer titles no longer get a broken logo.png link.
+- **Search (#192, #226)** Underscores and dashes in a search split it into words, so `Temptations_of_Love` finds Temptations of Love in Library and Browse. A leading dash still excludes.
+- **Search (#400)** In the tag filter, tags that start with what you type are listed first, so "male" lists male tags before female ones.
+- **Browse (#196)** Your search text is kept when switching from the Library to Browse.
+- **Navigation (#148)** Escape or Backspace on the Library, Browse or Wishlist grid clears the filters when no text field is focused.
+- **Importer (#119)** Shift+click to select a range of scan rows no longer highlights the text between them.
+- **Imports (#254)** Executables inside a `__MACOSX` folder or macOS `._` metadata files are no longer picked as the game's launcher.
+- **Theme (#228)** Button glow now shows for keyboard focus only, so a clicked button no longer keeps glowing after the window it opened closes.
+- **Linux (#362)** On desktops Chromium does not recognise (Hyprland, Sway, i3), Atlas asks for the system keyring through libsecret, so accounts can be saved.
+
+- **Accounts (#496)** A LewdCorner shop page with no rank cards (an expired session or changed markup) is now treated as inconclusive instead of caching the account as Free for 30 days.
+- **Downloads (#497)** The watch folder no longer hands a file that another queue item is already writing to a waiting item.
+- **Downloads (#498)** Closing the update dialog while a mirror resolves no longer queues that download or advances an Update all run.
+- **Browse (#499)** A catalog sync now records Steam app and DLC links for the titles it touched, and hides the matching standalone Steam tile. When a sync removes a title, Atlas rebuilds the catalog index in the background so linked store entries get their own tiles back.
+- **Browse (#500)** A catalog index rebuild that overlaps a sync no longer skips titles or reports the index as ready when the sync marked it stale.
+
+- **Importer (#501)** Hide Matches now clears hidden selections so Delete and wishlist changes only affect visible rows.
+- **Game details (#502)** Leaving Media or closing game details now releases the associated progress listeners.
+- **Browse (#503)** Changing searches or filters keeps late errors from the old search out of the new results and avoids duplicate page requests.
+- **Library (#505)** Removed an unused delete command that could leave related records behind.
+
+- **Library edits (#487)** Editing a game or marking it as a favorite now waits for ongoing database transactions so a rollback cannot silently discard the edit.
+- **Imports (#490, #491)** Atlas keeps nested replacement files and skips moving folders onto or into themselves.
+- **Storage (#492, #493)** Failed startup table copies roll back, and settings are saved by replacing the file only after a successful write.
+- **Local files (#494, #495, #504)** Open Folder reveals files safely, local artwork requests stay under the image directory, and pasted image downloads validate the game ID, protocol, size and image format.
+
+- **Downloads (#486)** Atlas checks host filenames and saved paths before writing, resuming or cleaning up downloads.
+- **Database (#487)** Tag edits, deletions, repairs, season merges, store scans and preview changes now take turns with catalog updates. A failed game deletion keeps the media files intact.
+- **Imports (#488, #489)** A failed 7-Zip lookup no longer blocks later imports. Folder matching keeps sequel numbers and years in titles when a version follows.
+
+- **changed**: Atlas now publishes and checks for updates directly at The Nautilus Society. The installed app identity and data paths are unchanged.
+
+- **fix**: The packaged app could not read its own update repository. electron-builder strips the `build` field from the package.json inside `app.asar`, so the value was only ever present in dev; packaged builds silently fell back to `app-update.yml`. It now ships in `build.extraMetadata.atlasRepo`, which survives packaging, and `npm run check` fails if that drifts from `build.publish`.
+
+- **changed**: The update feed is now derived from `package.json`'s `build.publish` instead of a hardcoded owner/repo in `electron/main.js`. The two were independent copies, so they could disagree and leave the app checking a repository nothing was published to. Atlas now updates from `CuddleBear92/Atlas`.
+- **feat**: New "What's New" modal, shown once after Atlas updates to a version the developer wrote release notes for. Notes live in `release-notes.json`; a version with no entry shows nothing, which is the default. Settings > Interface has a "Show release notes after an update" toggle, and past notes stay reachable from About.
+
 
 ## 0.9.16-nightly.528
 

@@ -1,28 +1,78 @@
 'use strict'
 
+const { writeConfigAtomic } = require('../config/writeConfigAtomic')
 const { ipcMain, BrowserWindow, dialog, session, app, clipboard } = require('electron')
 const path = require('path')
 const fs = require('fs')
 const crypto = require('crypto')
 const axios = require('axios')
+const { fetchImageBytes, validRecordId } = require('../utils/imageDownload')
+// Carries the project URL so a site operator seeing this traffic can find out
+// what it is. Derived from package.json's publish config (see config/appRepo.js)
+// rather than written out, so it follows the repo when the project changes hands.
+const { userAgent: ATLAS_USER_AGENT } = require('../config/appRepo')
 const {
   downloadImages, withMediaAuthHeaders, buildBannerBaseName,
 } = require('../imageUtils')
-const { orderPreviewsBySource } = require('../db/mediaSources')
-const { getSteamIDbyRecord } = require('../db/steam')
+const { orderPreviewsBySource, applyMediaSources } = require('../db/mediaSources')
+const { getWishlistEntries } = require('../db/wishlist')
+const { getSteamIDbyRecord, getSteamPreviewAppIds } = require('../db/steam')
 const { fetchAndStoreSteamData } = require('../scanners/steamscanner')
 const { getGogIDbyRecord } = require('../db/gog')
 const { fetchAndStoreGogData } = require('../scanners/gogscanner')
-const { getLewdCornerIDbyRecord } = require('../db/lewdcorner')
 const { normalizePath } = require('../db/helpers')
 const { webImageCacheInfo } = require('../webImageCache')
 const {
-  getF95IDbyRecord, getMediaSourceCache, upsertMediaSourceCache,
+  getMediaSourceCache, upsertMediaSourceCache,
   nextCreatedAt,
 } = require('../db/media')
 const dbIndexForMedia = require('../db/index')
 const { assertLcMediaAllowed } = require('../db/gamesPlusGate')
+const { withDbTransaction } = require('../db/writeLock')
+const { processF95Artwork } = require('../db/f95ArtworkRepair')
 const liveMediaDb = () => dbIndexForMedia.db
+
+// Content-dedupe downloaded preview files for a record: hash each existing
+// local preview file, and for any hash seen more than once delete the extra
+// DB rows (and their files). Keeps the first occurrence.
+const dedupeLocalPreviews = (recordId, base) => new Promise((resolve, reject) => {
+  const db = liveMediaDb()
+  if (!db) { resolve(0); return }
+  db.all(`SELECT rowid, path FROM previews WHERE record_id = ?`, [recordId], (err, rows) => {
+    if (err || !Array.isArray(rows) || rows.length === 0) { resolve(0); return }
+    const seen = new Map() // hash -> rowid kept
+    const dupRowids = []
+    const dupFiles = []
+    for (const r of rows) {
+      if (!r.path) continue
+      // Resolve to an absolute file path (previews store a relative asset path).
+      let abs = r.path
+      try { abs = path.isAbsolute(r.path) ? r.path : path.join(base, r.path) } catch { /* keep */ }
+      let hash = ''
+      try {
+        const buf = fs.readFileSync(abs)
+        hash = crypto.createHash('md5').update(buf).digest('hex')
+      } catch {
+        // File missing/unreadable — leave the row alone.
+        continue
+      }
+      if (seen.has(hash)) {
+        dupRowids.push(r.rowid)
+        dupFiles.push(abs)
+      } else {
+        seen.set(hash, r.rowid)
+      }
+    }
+    if (dupRowids.length === 0) { resolve(0); return }
+    withDbTransaction('media.dedupePreviews', db, async (run) => {
+      for (const id of dupRowids) await run('DELETE FROM previews WHERE rowid = ? AND record_id = ?', [id, recordId])
+    }).then(() => {
+      // Best-effort file cleanup only after the rows are committed.
+      for (const f of dupFiles) { try { fs.unlinkSync(f) } catch { /* ignore */ } }
+      resolve(dupRowids.length)
+    }, reject)
+  })
+})
 
 const isVideoUrl = (url) => /\.(mp4|webm|m4v|mpd)(\?|#|$)/i.test(String(url || ''))
 
@@ -141,10 +191,9 @@ module.exports = function registerMediaHandlers(ctx) {
         }
       }
       // Drop the legacy key now that presets live in files.
-      const ini = require('ini')
       const newConfig = { ...ctx.appConfig, Appearance: { ...ctx.appConfig.Appearance } }
       delete newConfig.Appearance.userBannerLayouts
-      fs.writeFileSync(configPath, ini.stringify(newConfig))
+      writeConfigAtomic(configPath, newConfig)
       ctx.appConfig = newConfig
       console.log('Migrated user banner layouts from config.ini to templates/banner-layout/')
     } catch (err) {
@@ -173,14 +222,13 @@ module.exports = function registerMediaHandlers(ctx) {
   // This merges into the live config and supports deleting a key (undefined),
   // which is how customBannerLayout is retired once it lives in a file.
   const persistAppearance = (patch) => {
-    const ini = require('ini')
     const appearance = { ...(ctx.appConfig?.Appearance || {}) }
     for (const [key, value] of Object.entries(patch)) {
       if (value === undefined) delete appearance[key]
       else appearance[key] = value
     }
     const next = { ...(ctx.appConfig || {}), Appearance: appearance }
-    fs.writeFileSync(configPath, ini.stringify(next))
+    writeConfigAtomic(configPath, next)
     ctx.appConfig = next
   }
 
@@ -497,16 +545,12 @@ module.exports = function registerMediaHandlers(ctx) {
   //   download: whether to pull images to disk (true) or leave them streamed
   //             (false). Determined by the mediaStorageMode setting.
   const refreshOneGame = async (recordId, { mode = 'all', download = false, onProgress, blockedSources, onRateLimited } = {}) => {
-    // 0) Resolve every source's id up front (cheap DB reads, run in parallel).
-    //    A source with no id gets skipped entirely below — we never fetch its
-    //    metadata and never try to pull its images. Existing local images for a
-    //    source that has since gone away are left untouched (nothing here
-    //    deletes rows or files), so they keep displaying.
-    const [steamId, gogId, f95Id, lcId, atlasId] = await Promise.all([
+    // 0) Steam and GOG need ids for live scans. The download also uses the
+    //    Atlas id when available. The banner and preview queries resolve
+    //    F95 and LewdCorner artwork directly from cached rows.
+    const [steamId, gogId, atlasId] = await Promise.all([
       getSteamIDbyRecord(recordId).catch(() => null),
       getGogIDbyRecord(recordId).catch(() => null),
-      getF95IDbyRecord(recordId).catch(() => null),
-      getLewdCornerIDbyRecord(recordId).catch(() => null),
       GetAtlasIDbyRecord(recordId).catch(() => null),
     ])
 
@@ -515,10 +559,10 @@ module.exports = function registerMediaHandlers(ctx) {
     //    cached row looks incomplete. In 'all' mode we still skip the re-fetch
     //    when the row is already fully populated, so a plain refresh only pulls
     //    what's genuinely new instead of re-hitting every origin every time.
-    //    Only Steam + GOG have live metadata scanners here; F95/LC image URLs
-    //    come from their cached rows and are gated purely by id presence.
     const metadataJobs = []
-    if (steamId) {
+    const steamIds = await getSteamPreviewAppIds(recordId)
+    if (steamId && !steamIds.includes(Number(steamId))) steamIds.push(Number(steamId))
+    for (const steamId of steamIds) {
       metadataJobs.push((async () => {
         const row = await dbGetSafe(`SELECT title, header FROM steam_data WHERE steam_id = ?`, [steamId])
         // Also re-fetch when trailers are absent: older scans (and the age-gated
@@ -595,7 +639,7 @@ module.exports = function registerMediaHandlers(ctx) {
     // network. Upstream steam_screens dedup prevents new dupes; this cleans up
     // ones already downloaded. Keeps the first file per hash.
     try {
-      await dedupeLocalPreviews(recordId)
+      await dedupeLocalPreviews(recordId, getAssetBasePath())
     } catch (e) {
       console.warn('local preview dedupe failed:', e.message)
     }
@@ -621,54 +665,6 @@ module.exports = function registerMediaHandlers(ctx) {
     try {
       liveMediaDb().get(sql, params, (err, row) => resolve(err ? null : row || null))
     } catch { resolve(null) }
-  })
-
-  // Content-dedupe downloaded preview files for a record: hash each existing
-  // local preview file, and for any hash seen more than once delete the extra
-  // DB rows (and their files). Keeps the first occurrence.
-  const dedupeLocalPreviews = (recordId) => new Promise((resolve) => {
-    const db = liveMediaDb()
-    if (!db) { resolve(0); return }
-    db.all(`SELECT rowid, path FROM previews WHERE record_id = ?`, [recordId], (err, rows) => {
-      if (err || !Array.isArray(rows) || rows.length === 0) { resolve(0); return }
-      const base = getAssetBasePath()
-      const seen = new Map() // hash -> rowid kept
-      const dupRowids = []
-      const dupFiles = []
-      for (const r of rows) {
-        if (!r.path) continue
-        // Resolve to an absolute file path (previews store a relative asset path).
-        let abs = r.path
-        try { abs = path.isAbsolute(r.path) ? r.path : path.join(base, r.path) } catch { /* keep */ }
-        let hash = ''
-        try {
-          const buf = fs.readFileSync(abs)
-          hash = crypto.createHash('md5').update(buf).digest('hex')
-        } catch {
-          // File missing/unreadable — leave the row alone.
-          continue
-        }
-        if (seen.has(hash)) {
-          dupRowids.push(r.rowid)
-          dupFiles.push(abs)
-        } else {
-          seen.set(hash, r.rowid)
-        }
-      }
-      if (dupRowids.length === 0) { resolve(0); return }
-      db.serialize(() => {
-        db.run('BEGIN TRANSACTION')
-        const stmt = db.prepare(`DELETE FROM previews WHERE rowid = ?`)
-        for (const id of dupRowids) stmt.run([id])
-        stmt.finalize()
-        db.run('COMMIT', () => {
-          // Best-effort file cleanup after the rows are gone.
-          for (const f of dupFiles) { try { fs.unlinkSync(f) } catch { /* ignore */ } }
-          console.log(`Deduped local previews for record ${recordId}: removed ${dupRowids.length}`)
-          resolve(dupRowids.length)
-        })
-      })
-    })
   })
 
   // Download installation lives in importer.js, but promoted Wishlist/Browse
@@ -787,6 +783,81 @@ module.exports = function registerMediaHandlers(ctx) {
       return { success: true, processed, total, failed, failedGames }
     } catch (err) {
       console.error('refresh-media-library error:', err)
+      return { success: false, error: err.message }
+    }
+  })
+
+  let artworkJob = { revision: 0, running: false, progress: null, result: null, error: '' }
+
+  // Keep progress in the main process so closing or changing Settings views
+  // does not discard the running job or its last result.
+  const publishArtworkJob = (delta) => {
+    artworkJob = { ...artworkJob, ...delta, revision: artworkJob.revision + 1 }
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('f95-artwork-progress', artworkJob)
+      }
+    }
+  }
+
+  // Hydrate a newly mounted Settings view without starting another scan.
+  ipcMain.handle('get-f95-artwork-state', () => artworkJob)
+
+  // Asset processing is opt-in and never uses the catalog-wide Browse list.
+  ipcMain.handle('process-f95-artwork', async (_event, { repair = false } = {}) => {
+    if (artworkJob.running) return { success: false, error: 'Asset processing is already running.' }
+    publishArtworkJob({ running: true, progress: null, result: null, error: '' })
+    try {
+      let wishlistChanged = false
+      let wishlistArtworkEntries
+      const result = await processF95Artwork({
+        db: liveMediaDb(), base: getAssetBasePath(), repair: repair === true,
+        canDownloadArtwork: async ({ recordId, threadId, kind }) => {
+          const sourceOrder = getMetadataSourceOrder()
+          const wishlistId = /^wishlist:(\d+)$/.exec(String(recordId))?.[1]
+          let chosen
+          if (wishlistId) {
+            wishlistArtworkEntries ||= new Map((await getWishlistEntries()).map(entry => [entry.wishlist_id, entry]))
+            const entry = wishlistArtworkEntries.get(Number(wishlistId))
+            if (!entry) return false
+            chosen = kind === 'banner'
+              ? [applyMediaSources({ ...entry }, { sourceOrder }).banner_url]
+              : await getBrowsePreviewUrls({
+                atlasId: entry.atlas_id, f95Id: entry.f95_id || threadId, steamId: entry.steam_id,
+                lcId: entry.lc_id, sourceOrder,
+              })
+          } else {
+            chosen = kind === 'banner'
+              ? [await getRemoteBannerUrl(recordId, { sourceOrder })]
+              : await getRemotePreviewUrls(recordId, { sourceOrder })
+          }
+          return chosen.some(value => {
+            try {
+              const url = new URL(value)
+              return url.protocol === 'https:' && url.hostname === 'attachments.f95zone.to' && !isVideoUrl(url.pathname)
+            } catch { return false }
+          })
+        },
+        onProgress: (progress) => publishArtworkJob({ progress }),
+        onChanged: (recordId) => {
+          if (String(recordId).startsWith('wishlist:')) {
+            wishlistChanged = true
+            return
+          }
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (!win.isDestroyed()) win.webContents.send('game-updated', recordId)
+          }
+        },
+      })
+      if (wishlistChanged) {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!win.isDestroyed()) win.webContents.send('wishlist-updated', { source: 'asset-processing' })
+        }
+      }
+      publishArtworkJob({ running: false, result: { ...result, repair: repair === true } })
+      return { success: true, ...result }
+    } catch (err) {
+      publishArtworkJob({ running: false, error: err.message })
       return { success: false, error: err.message }
     }
   })
@@ -928,37 +999,16 @@ module.exports = function registerMediaHandlers(ctx) {
     }
 
     // Replace all prior sort positions for this record in a single transaction.
-    await new Promise((resolve, reject) => {
-      db.serialize(() => {
-        db.run('BEGIN TRANSACTION')
-        db.run(`DELETE FROM preview_sort WHERE record_id = ?`, [recordId])
-        const stmt = db.prepare(
-          `INSERT INTO preview_sort (record_id, identifier, position, created_at) VALUES (?, ?, ?, ?)`
+    await withDbTransaction('media.reorderPreviews', db, async (run) => {
+      await run('DELETE FROM preview_sort WHERE record_id = ?', [recordId])
+      for (const identifier of orderedIdentifiers) {
+        // Preserve the secondary sort order across drags.
+        const createdAt = oldCreatedAtMap.get(identifier) ?? nextCreatedAt()
+        await run(
+          'INSERT INTO preview_sort (record_id, identifier, position, created_at) VALUES (?, ?, ?, ?)',
+          [recordId, identifier, newPositions.get(identifier), createdAt],
         )
-        orderedIdentifiers.forEach((identifier) => {
-          const pos = newPositions.get(identifier)
-          // Preserve the row's original created_at so the secondary sort
-          // order is stable across drags; assign a fresh monotonic timestamp
-          // only when the identifier had no prior sort row.
-          const createdAt = oldCreatedAtMap.has(identifier)
-            ? oldCreatedAtMap.get(identifier)
-            : nextCreatedAt()
-          stmt.run(recordId, identifier, pos, createdAt)
-        })
-        stmt.finalize((err) => {
-          if (err) {
-            db.run('ROLLBACK', () => reject(err))
-          } else {
-            db.run('COMMIT', (commitErr) => {
-              if (commitErr) {
-                db.run('ROLLBACK', () => reject(commitErr))
-              } else {
-                resolve()
-              }
-            })
-          }
-        })
-      })
+      }
     })
     return { success: true }
   })
@@ -1002,31 +1052,25 @@ module.exports = function registerMediaHandlers(ctx) {
     // Reset to natural order: custom uploads (is_custom=1) move back to the
     // front (-1) and keep their created_at; non-custom rows are removed so
     // getPreviews keeps natural order for items without a preview_sort row.
-    // Both steps run in one transaction
-    // (node-sqlite3 serializes statements on the connection) and any failure
-    // rolls everything back. Does NOT touch the previews table itself.
-    const run = (sql, params = []) =>
-      new Promise((resolve, reject) => db.run(sql, params, (err) => (err ? reject(err) : resolve())))
     try {
-      await run('BEGIN TRANSACTION')
-      await run(
-        `UPDATE preview_sort SET position = -1
-         WHERE record_id = ? AND identifier IN (
-           SELECT REPLACE(COALESCE(remote_url, path), '\\', '/') FROM previews WHERE record_id = ? AND is_custom = 1
-         )`,
-        [recordId, recordId],
-      )
-      await run(
-        `DELETE FROM preview_sort
-         WHERE record_id = ? AND identifier NOT IN (
-           SELECT REPLACE(COALESCE(remote_url, path), '\\', '/') FROM previews WHERE record_id = ? AND is_custom = 1
-         )`,
-        [recordId, recordId],
-      )
-      await run('COMMIT')
+      await withDbTransaction('media.clearPreviewSort', db, async (run) => {
+        await run(
+          `UPDATE preview_sort SET position = -1
+           WHERE record_id = ? AND identifier IN (
+             SELECT REPLACE(COALESCE(remote_url, path), '\\', '/') FROM previews WHERE record_id = ? AND is_custom = 1
+           )`,
+          [recordId, recordId],
+        )
+        await run(
+          `DELETE FROM preview_sort
+           WHERE record_id = ? AND identifier NOT IN (
+             SELECT REPLACE(COALESCE(remote_url, path), '\\', '/') FROM previews WHERE record_id = ? AND is_custom = 1
+           )`,
+          [recordId, recordId],
+        )
+      })
       return { success: true }
     } catch (err) {
-      await run('ROLLBACK').catch(() => {})
       return { success: false, error: err.message }
     }
   })
@@ -1034,7 +1078,7 @@ module.exports = function registerMediaHandlers(ctx) {
   ipcMain.handle('convert-and-save-banner', async (event, { recordId, filePath, progressId }) => {
     console.log('Handling convert-and-save-banner for recordId:', recordId)
     try {
-      if (!recordId) throw new Error('Missing recordId')
+      if (!validRecordId(recordId)) throw new Error('Missing recordId')
       if (!filePath || typeof filePath !== 'string') throw new Error('No banner file selected')
       const sourcePath = path.resolve(filePath)
       if (!fs.existsSync(sourcePath)) throw new Error(`Selected banner does not exist: ${sourcePath}`)
@@ -1045,7 +1089,6 @@ module.exports = function registerMediaHandlers(ctx) {
       await fs.promises.mkdir(imageDir, { recursive: true })
 
       const customBaseName = buildBannerBaseName('custom')
-      const relativeBasePath = path.join('data', 'images', String(recordId), customBaseName)
       const mediumPath = path.join(imageDir, `${customBaseName}_mc.webp`)
       const smallPath = path.join(imageDir, `${customBaseName}_sc.webp`)
 
@@ -1055,7 +1098,6 @@ module.exports = function registerMediaHandlers(ctx) {
         throw new Error('Selected banner is already the saved Atlas banner. Choose a different source file.')
       }
 
-      const sharp = getSharp()
       const imageBytes = await fs.promises.readFile(sourcePath)
       const displayUrl = await saveCustomBannerFromBuffer(recordId, imageBytes, event, progressId)
 
@@ -1138,7 +1180,7 @@ module.exports = function registerMediaHandlers(ctx) {
   // them as custom previews so the Media tab can display and sort them without
   // an external download step.
   ipcMain.handle('add-custom-previews', async (event, { recordId, items }) => {
-    if (!recordId || !Array.isArray(items) || items.length === 0) {
+    if (!validRecordId(recordId) || !Array.isArray(items) || items.length === 0) {
       return { success: false, error: 'Invalid request' }
     }
     const results = []
@@ -1180,14 +1222,22 @@ module.exports = function registerMediaHandlers(ctx) {
     return results
   })
 
+  // Use the same entitlement check and authenticated request for both paste paths.
+  const fetchCustomImage = (url, progress) => fetchImageBytes(url, async (address, options) => {
+    await assertLcMediaAllowed(address)
+    return axios.get(address, {
+      ...options,
+      headers: withMediaAuthHeaders(address, { 'User-Agent': ATLAS_USER_AGENT }),
+    })
+  }, progress)
+
   // Fetches an image from a user-supplied URL, saves it as a custom preview,
   // and reports download progress so the Media tab can show a live progress bar.
   ipcMain.handle('add-custom-preview-from-url', async (event, { recordId, id, url }) => {
-    if (!recordId || !id || !url) {
+    if (!validRecordId(recordId) || !id || !url) {
       return { success: false, error: 'Invalid request' }
     }
     let destPath = null
-    let writeStream = null
     try {
       // http(s) only. axios will happily follow a file:// or data: URL, which
       // would turn a paste box into a way to copy arbitrary local files into
@@ -1211,58 +1261,25 @@ module.exports = function registerMediaHandlers(ctx) {
       if (!ext) {
         throw new Error(`That URL does not point at an image. Supported: ${CUSTOM_IMAGE_EXTENSION_LIST}`)
       }
+      let lastEmit = 0
+      const { bytes, ext: imageExt, total } = await fetchCustomImage(url, (size, length) => {
+        const now = Date.now()
+        if (now - lastEmit >= CUSTOM_PROGRESS_INTERVAL_MS) {
+          lastEmit = now
+          emitPreviewProgress(event, id, size, length)
+        }
+      })
       const imageDir = path.join(dataDir, 'images', String(recordId))
       await fs.promises.mkdir(imageDir, { recursive: true })
       let fileName
       let relPath
       do {
-        fileName = `preview_custom_${randomBase36Suffix(6)}${ext}`
+        fileName = `preview_custom_${randomBase36Suffix(6)}${imageExt}`
         relPath = path.join('data', 'images', String(recordId), fileName)
       } while (await previewIdentifierExists(recordId, relPath))
-      destPath = path.join(imageDir, fileName)
-
-      // Pasted URLs go through the games+ gate like every other download.
-      await assertLcMediaAllowed(url)
-      const response = await axios.get(url, {
-        responseType: 'stream',
-        maxRedirects: 5,
-        // A preview is an image. Without a cap a mistyped URL pointing at a
-        // disk image would fill the drive.
-        maxContentLength: CUSTOM_PREVIEW_MAX_BYTES,
-        headers: withMediaAuthHeaders(url, {
-          'User-Agent': 'Atlas/1.0 (+https://github.com/towerwatchman/Atlas)',
-        }),
-      })
-
-      const totalLength = Number(response.headers?.['content-length']) || 0
-      if (totalLength > CUSTOM_PREVIEW_MAX_BYTES) {
-        throw new Error('That image is too large (limit 64 MB)')
-      }
-      let downloaded = 0
-      // Throttled to match downloadManager's PROGRESS_INTERVAL_MS. Emitting per
-      // chunk sends thousands of IPC messages for one image and starves the
-      // renderer of the frames it needs to draw the bar.
-      let lastEmit = 0
-      writeStream = fs.createWriteStream(destPath)
-      await new Promise((resolve, reject) => {
-        response.data.on('data', (chunk) => {
-          downloaded += chunk.length
-          if (downloaded > CUSTOM_PREVIEW_MAX_BYTES) {
-            reject(new Error('That image is too large (limit 64 MB)'))
-            response.data.destroy()
-            return
-          }
-          const now = Date.now()
-          if (now - lastEmit >= CUSTOM_PROGRESS_INTERVAL_MS) {
-            lastEmit = now
-            emitPreviewProgress(event, id, downloaded, totalLength)
-          }
-        })
-        response.data.pipe(writeStream)
-        writeStream.on('finish', resolve)
-        writeStream.on('error', reject)
-        response.data.on('error', reject)
-      })
+      const file = path.join(imageDir, fileName)
+      await fs.promises.writeFile(file, bytes, { flag: 'wx' })
+      destPath = file
 
       // relPath computed above (with collision-checked unique id)
       await updatePreviews(recordId, relPath, url, true)
@@ -1271,14 +1288,10 @@ module.exports = function registerMediaHandlers(ctx) {
       await insertPreviewSortRow(recordId, url, -1)
       const absolutePath = normalizePath(path.join(getAssetBasePath(), relPath))
       const displayUrl = `atlas-media://local/${encodeURIComponent(absolutePath)}`
-      emitPreviewProgress(event, id, downloaded, totalLength, true, displayUrl)
+      emitPreviewProgress(event, id, bytes.length, total, true, displayUrl)
       BrowserWindow.getAllWindows().forEach((win) => { if (!win.isDestroyed()) win.webContents.send('game-updated', recordId) })
       return { id, url: displayUrl }
     } catch (err) {
-      // Close the stream and remove the partial file. Without this a failed
-      // fetch leaks the descriptor and leaves a truncated image on disk that
-      // nothing references and nothing will ever clean up.
-      try { writeStream?.destroy() } catch { /* already closed */ }
       if (destPath) {
         try { await fs.promises.unlink(destPath) } catch { /* never created */ }
       }
@@ -1290,7 +1303,7 @@ module.exports = function registerMediaHandlers(ctx) {
   // Paste has no file picker, so the PNG bytes come straight from Electron and
   // are written like a local file import.
   ipcMain.handle('paste-image-from-clipboard', async (event, { recordId, id } = {}) => {
-    if (!recordId || !id) {
+    if (!validRecordId(recordId) || !id) {
       return { success: false, error: 'Invalid request' }
     }
     try {
@@ -1330,21 +1343,12 @@ module.exports = function registerMediaHandlers(ctx) {
   // Downloads an image from a URL and converts it into the custom banner
   // sizes, emitting progress so the caller can update the Media tab UI.
   ipcMain.handle('convert-and-save-banner-from-url', async (event, { recordId, id, url }) => {
-    if (!recordId || !id || !url) {
+    if (!validRecordId(recordId) || !id || !url) {
       return { success: false, error: 'Invalid request' }
     }
     try {
-      await assertLcMediaAllowed(url)
-      const response = await axios.get(url, {
-        responseType: 'arraybuffer',
-        maxRedirects: 5,
-        headers: withMediaAuthHeaders(url, {
-          'User-Agent': 'Atlas/1.0 (+https://github.com/towerwatchman/Atlas)',
-        }),
-      })
-      const totalLength = Number(response.headers?.['content-length']) || response.data?.length || 0
-      emitPreviewProgress(event, id, totalLength, totalLength, false)
-      const imageBytes = Buffer.from(response.data)
+      const { bytes: imageBytes, total } = await fetchCustomImage(url)
+      emitPreviewProgress(event, id, imageBytes.length, total, false)
       const displayUrl = await saveCustomBannerFromBuffer(recordId, imageBytes, event, id)
       return { id, url: displayUrl }
     } catch (err) {
@@ -1353,3 +1357,5 @@ module.exports = function registerMediaHandlers(ctx) {
     }
   })
 }
+
+module.exports.dedupeLocalPreviews = dedupeLocalPreviews

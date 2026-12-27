@@ -104,7 +104,7 @@ describe('missing-only media refresh', () => {
       },
       '../imageUtils': { downloadImages, buildBannerBaseName: () => 'banner_remote' },
       '../db/mediaSources': { orderPreviewsBySource: (urls) => urls },
-      '../db/steam': { getSteamIDbyRecord: async () => null },
+      '../db/steam': { getSteamIDbyRecord: async () => null, getSteamPreviewAppIds: async () => [] },
       '../scanners/steamscanner': { fetchAndStoreSteamData: async () => {} },
       '../db/gog': { getGogIDbyRecord: async () => null },
       '../scanners/gogscanner': { fetchAndStoreGogData: async () => {} },

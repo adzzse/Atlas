@@ -23,6 +23,7 @@
 // - `applySeasonMerge` runs inside a transaction and is idempotent: merging an
 //   already-merged group is a no-op. Per-version playtime is preserved exactly
 //   (rows are moved, not summed). Nothing runs without explicit user action.
+const { withTransaction } = require('./writeLock')
 const dbModule = require('./index')
 const getDb = () => dbModule.db
 
@@ -162,8 +163,7 @@ const applySeasonMerge = async (atlasId, survivorRecordId = null) => {
 
   let movedVersions = 0
 
-  await dbRun('BEGIN IMMEDIATE TRANSACTION')
-  try {
+  await withTransaction('seasonMerge.apply', dbRun, async () => {
     for (const loser of losers) {
       const versions = await dbAll(
         `SELECT rowid AS rowId, version FROM versions WHERE record_id = ?`,
@@ -195,6 +195,15 @@ const applySeasonMerge = async (atlasId, survivorRecordId = null) => {
         )
       }
 
+      // Move memberships before the old record disappears. Shared collections
+      // already have a survivor row, so keep its original added_at and drop
+      // only the redundant links left behind by the unique constraint.
+      await dbRun(
+        `UPDATE OR IGNORE collection_games SET record_id = ? WHERE record_id = ?`,
+        [survivor, loser],
+      )
+      await dbRun(`DELETE FROM collection_games WHERE record_id = ?`, [loser])
+
       // Drop the loser's own atlas mapping and the empty games row. Personal
       // data keyed to the loser record_id (ratings, overrides) is removed with
       // the record; versions/playtime were already moved above.
@@ -225,12 +234,7 @@ const applySeasonMerge = async (atlasId, survivorRecordId = null) => {
         )
       }
     }
-
-    await dbRun('COMMIT')
-  } catch (err) {
-    await dbRun('ROLLBACK').catch(() => {})
-    throw err
-  }
+  }, { immediate: true })
 
   return {
     atlasId,

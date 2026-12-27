@@ -1,4 +1,5 @@
 const fs = require("fs");
+const { normalizeUploadName, compactVersionMatch } = require("../downloads/versionFromFile");
 const path = require("path");
 const {
   searchAtlas,
@@ -145,17 +146,28 @@ function stripReleaseSuffixes(value) {
   return result.replace(/[-_\s.]+$/g, "");
 }
 
+// A compact upload can borrow a matched catalog label only if every release
+// digit agrees. Keep the original scan value for older builds and rematches.
+function matchedArchiveVersion({ sourceFile, filenameVersion, version, atlasId, latestVersion }) {
+  if (!sourceFile || !filenameVersion) return version;
+  const catalog = String(latestVersion || "").trim();
+  const upload = path.parse(sourceFile).name;
+  return atlasId && catalog && compactVersionMatch(upload, catalog) === catalog
+    ? catalog : filenameVersion;
+}
+
 function parseNameMetadata(rawName) {
   const withoutExt = String(rawName || "")
     .replace(/\.(zip|rar|7z)$/i, "")
     .replace(/\[(.*?)\]/g, "$1")
     .trim();
-  const normalized = stripReleaseSuffixes(withoutExt);
+  const normalized = normalizeUploadName(stripReleaseSuffixes(withoutExt));
+  // A sequel number or year belongs to the title when a stronger version follows.
   const patterns = [
+    /^(.*?)[-_\s]+v(\d+(?:\.\d+)*[a-z]*(?:[-_\s]*(?:part|p)\s*\d+)?)(?:[-_\s].*)?$/i,
+    /^(.*?)[-_\s]+(\d+(?:\.\d+)+[a-z]*(?:[-_\s]*(?:part|p)\s*\d+)?)(?:[-_\s].*)?$/i,
     /^(.*?)[-_\s.]*((?:ep|episode|ch|chapter)\.?\s*[_-]?\d+[a-z]*(?:[-_\s]*(?:part|p)\s*\d+)?)(?:[-_\s].*)?$/i,
-    /^(.*?)[-_\s]+v?(\d+(?:\.\d+)*[a-z]*(?:[-_\s]*(?:part|p)\s*\d+)?)(?:[-_\s].*)?$/i,
-    /^(.*?)[-_\s]+v?(\d+(?:\.\d+)*[a-z]*)(?:[-_\s].*)?$/i,
-    /^(.*?)[-_\s]+(\d+(?:\.\d+)*[a-z]*)(?:[-_\s].*)?$/i,
+    /^(.*?)[-_\s]+(\d+)$/,
   ];
 
   for (const pattern of patterns) {
@@ -814,6 +826,7 @@ async function findGame(
     // !schemeMatched below, this is what tells the UI a scheme was set but
     // silently produced nothing usable for this row.
     let usedFilenameFallback = false;
+    let filenameVersion;
     if ((!title || title.trim() === "") && !canHydrateTitleFromId) {
       usedFilenameFallback = true;
       let filename = isFile
@@ -823,6 +836,9 @@ async function findGame(
       const metadata = parseNameMetadata(filename);
       title = metadata.title;
       lookupTitle = metadata.lookupTitle;
+      if (isArchive && !normalizeVersionName(version, "") && /^0\d{2,}$/.test(metadata.version)) {
+        filenameVersion = metadata.version;
+      }
       version = normalizeVersionName(version, "") || normalizeVersionName(metadata.version);
       if (metadata.creator) creator = metadata.creator;
       console.log(`Parsed: title=${title}, version=${version}`);
@@ -892,6 +908,8 @@ async function findGame(
         value: `${d.atlas_id} | ${d.f95_id || ""} | ${d.title} | ${d.creator}`,
       }));
     }
+    const latestVersion = data.length === 1 ? data[0].latestVersion || data[0].version || "" : "";
+    version = matchedArchiveVersion({ sourceFile: t, version, filenameVersion, atlasId, latestVersion });
     const engine = gameEngine || "Unknown";
     let recordExist = false;
     let importRecordStatus = null;
@@ -920,8 +938,8 @@ async function findGame(
       creator,
       engine,
       version: normalizeVersionName(version),
-      latestVersion:
-        data.length === 1 ? data[0].latestVersion || data[0].version || "" : "",
+      filenameVersion,
+      latestVersion,
       siteUrl: data.length === 1 ? data[0].siteUrl || data[0].site_url || "" : glInfos?.threadUrl || "",
       f95Url: glInfos?.threadUrl || "",
       metadataSource: glInfos?.source || "",
@@ -983,4 +1001,4 @@ async function findGame(
   }
 }
 
-module.exports = { startScan, isScanCanceled, throwIfScanCanceled, ScanCanceledError };
+module.exports = { matchedArchiveVersion, parseNameMetadata, startScan, isScanCanceled, throwIfScanCanceled, ScanCanceledError };

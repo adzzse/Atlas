@@ -1,4 +1,5 @@
 import LibraryDestination from '../library/LibraryDestination.jsx'
+import LinuxLaunchOptions from './LinuxLaunchOptions.jsx'
 import { createRef, useState, useEffect, useRef } from 'react'
 import RatingModal from './RatingModal.jsx'
 import {
@@ -10,6 +11,7 @@ import { useTagState } from '../../hooks/useTagState.js'
 import HeroBanner from './page/HeroBanner.jsx'
 import { useImageContextMenu } from '../../hooks/useImageContextMenu.js'
 import ActionBar from './page/ActionBar.jsx'
+import LatestVersionToggle from './page/LatestVersionToggle.jsx'
 import InfoPanel from './page/InfoPanel.jsx'
 import PreviewLightbox from './page/PreviewLightbox.jsx'
 import HoverVideo from './page/HoverVideo.jsx'
@@ -19,19 +21,20 @@ import SearchableDetailValue from './page/SearchableDetailValue.jsx'
 import { isSecondaryModeClick, detailFieldForLabel, escClosesDetail } from '../../utils/metadataSearch.js'
 import SafeImage from '../ui/SafeImage.jsx'
 import ConfirmModal from '../ui/ConfirmModal.jsx'
+import { titleDeletionConfirmation } from './titleDeletionConfirmation.js'
 import VersionCard from './page/VersionCard.jsx'
 import RefreshMediaModal from '../ui/RefreshMediaModal.jsx'
 import {
   LAUNCH_STATE, filterOutBanner, formatPlaytime,
   sortVersionsDesc, getInstalledVersions, getDefaultVersion, isVideoUrl, formatReleaseDate,
-  isSteamGame, getMappedSteamAppId, isGogGame, getMappedGogId, resolveDeveloper, formatLanguages, getCategoryIcon, splitCsv,
+  isSteamGame, getMappedSteamAppId, getMappedGogId, resolveDeveloper, formatLanguages, getCategoryIcon, splitCsv,
   seasonLogoOverride, dedupePreviewsForDisplay,
 } from './page/gameDetailUtils.js'
 import { buildGroupedGameLinks, gogStoreUrl } from './gameLinks.js'
+import { buildThreadUrl } from '../downloads/threadUrl.js'
 import { parseExternalIds } from './externalLinks.js'
 import InstallSourceModal, { ActionChoiceModal } from './page/InstallSourceModal.jsx'
 import { resolveInstallSources } from './page/installSources.js'
-import GogIcon from '../ui/GogIcon.jsx'
 import ExternalLinksSection from './ExternalLinksSection.jsx'
 import ExternalLinksEditor from './ExternalLinksEditor.jsx'
 import PlaystatePicker from '../ui/PlaystatePicker.jsx'
@@ -43,12 +46,13 @@ const isSteamInstallPath = (value) =>
   /(?:^|[\\/])steamapps[\\/]common(?:[\\/]|$)/i.test(String(value || ''))
 
 // Steam can launch an installed build by app ID without a local executable.
-const isPlayableVersion = (version) => Boolean(
+const isPlayableVersion = (version, gogId) => Boolean(
   version &&
   version.isInstalled !== false &&
   (version.exec_path ||
     isSteamInstallPath(version.game_path) ||
-    (version.source === 'steam' && version.game_path)),
+    (version.source === 'steam' && version.game_path) ||
+    (version.source === 'gog' && version.game_path && (version.source_app_id || gogId))),
 )
 
 // Category list now lives in src/utils/ratingCategories.js so the renderer and
@@ -71,12 +75,10 @@ const buildPersonalRatingsDraft = (game = {}) =>
     personalRatingFields.map(([key, , gameKey]) => [key, normalizeRatingInput(game?.[gameKey])]),
   )
 
-const getPersonalRatingsPayload = (draft = {}) =>
+// Zero marks a skipped category. Save it explicitly so averages exclude it.
+const getPersonalRatingsPayload = (draft) =>
   Object.fromEntries(
-    personalRatingFields.map(([key]) => [
-      key,
-      draft[key] === '' ? null : Math.max(0, Math.min(10, Math.round(Number(draft[key])))),
-    ]),
+    PERSONAL_RATING_CATEGORIES.map(({ key }) => [key, Number(draft?.[key]) || 0]),
   )
 
 const splitPreviewUrls = (value) => {
@@ -98,10 +100,21 @@ const getDetailTags = (game = {}) => {
   })
 }
 
-const inferImportVersion = (game = {}, sourcePath = '') => {
+// The renderer pre-fills the field before IPC. Keep its upload handling in
+// step with inferCatalogImportVersion, including older compact build numbers.
+export const inferImportVersion = (game = {}, sourcePath = '') => {
   const name = String(sourcePath || '').split(/[\\/]/).pop() || ''
   const parent = String(sourcePath || '').split(/[\\/]/).slice(-2, -1)[0] || ''
-  const candidates = [name.replace(/\.[^.]+$/, ''), parent, game.latestVersion, game.latest_version, game.version]
+  const upload = name.replace(/\.[^.]+$/, '')
+    .replace(/(^|[-_ ])v\d+-(?=0\.\d+)/i, ' ')
+    .replace(/(?:^|[-_ ])(v?0)-(\d+)-(\d+)(?=$|[-_ ](?:public|pc|win(?:dows)?|linux|mac|android|demo|patreon)\b)/i, ' $1.$2.$3')
+  const compact = upload.match(/(?:^|[-_ ])v(0\d{2,})(?=$|[-_ ])/i)
+  if (compact) {
+    const catalog = String(game.latestVersion || game.latest_version || game.version || '').trim()
+    const dotted = catalog.match(/\bv?(0\.\d+(?:\.\d+)*)$/i)
+    return dotted && dotted[1].replace(/\./g, '') === compact[1] ? catalog : 'v' + compact[1]
+  }
+  const candidates = [upload, parent, game.latestVersion, game.latest_version, game.version]
   const patterns = [
     /\bv(?:ersion)?[\s._-]*([0-9]+(?:[._-][0-9a-z]+){0,4})\b/i,
     /\b((?:ch|chapter)[\s._-]*[0-9]+[a-z]?)\b/i,
@@ -188,6 +201,8 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   const [installSourceModalOpen, setInstallSourceModalOpen] = useState(false)
   const [playVersionModalOpen, setPlayVersionModalOpen] = useState(false)
   const [uninstallPickerOpen, setUninstallPickerOpen] = useState(false)
+  const [linuxLaunchRecordId, setLinuxLaunchRecordId] = useState(null)
+  const linuxLaunchOpen = linuxLaunchRecordId !== null && linuxLaunchRecordId === game?.record_id
   // Why a folder could not be opened. shell.openPath RESOLVES with an error
   // string rather than throwing, and this result used to be discarded outright,
   // so a click on a folder that had been moved did nothing at all.
@@ -216,10 +231,10 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   const [localReplaceExisting, setLocalReplaceExisting] = useState(false)
   const [localReplaceVersionId, setLocalReplaceVersionId] = useState('')
   const [localDeleteSourceArchive, setLocalDeleteSourceArchive] = useState(false)
+  const [localUseLatestVersion, setLocalUseLatestVersion] = useState(false)
   const [showLocalImportPanel, setShowLocalImportPanel] = useState(false)
   const [localArchiveExtensions, setLocalArchiveExtensions] = useState(['zip', '7z', 'rar'])
   const [personalRatingsDraft, setPersonalRatingsDraft] = useState(() => buildPersonalRatingsDraft(game))
-  const [personalRatingsSaved, setPersonalRatingsSaved] = useState(() => buildPersonalRatingsDraft(game))
   const [personalRatingsBusy, setPersonalRatingsBusy] = useState(false)
   const [personalRatingsError, setPersonalRatingsError] = useState('')
   const [ratingModalOpen, setRatingModalOpen] = useState(false)
@@ -258,10 +273,9 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   const bannerRef     = useRef(null)
   const bannerDimsRef = useRef(null)
   const browsePreviewCacheRef = useRef(new Map())
-  // Tracks the record_id we've already applied the persisted selected version
-  // for, so opening a different game (or the same game freshly) always restores
-  // its own selected_version_id, while an in-session manual pick is preserved.
-  const restoredSelectionForRecordRef = useRef(null)
+  // A deliberate pick takes precedence while this Detail view is open, even
+  // if a slower getGame response still contains the previous selection.
+  const manualSelectionRecordRef = useRef(null)
 
   // ── Effects ───────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -270,32 +284,17 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
     const persisted = versions.find(
       (version) => Number(version.version_id) === Number(game.selected_version_id)
     )
-    // When we haven't yet restored this record's selection (a freshly opened
-    // game), apply the persisted selected_version_id. This runs again when the
-    // fresh getGame data arrives (record_id unchanged but selected_version_id
-    // now populated), so the correct version is restored even though the first
-    // render used a stale library object.
-    if (restoredSelectionForRecordRef.current !== game.record_id) {
-      if (persisted) {
-        restoredSelectionForRecordRef.current = game.record_id
-        setSelectedVersion(persisted)
-      } else if (Number(game.selected_version_id) > 0) {
-        // selected_version_id is set but the fresh versions list hasn't arrived
-        // yet — wait for it (don't mark restored, don't fall back to default).
-        setSelectedVersion((current) => current || getDefaultVersion(versions))
-      } else {
-        // No persisted selection for this game — use the default.
-        restoredSelectionForRecordRef.current = game.record_id
-        setSelectedVersion((current) => current || getDefaultVersion(versions))
-      }
+    if (manualSelectionRecordRef.current !== game.record_id) {
+      manualSelectionRecordRef.current = null
+      // The initial Library tile can carry an older preference. Reconcile
+      // again when the full record arrives, until the user makes a choice.
+      setSelectedVersion(persisted || getDefaultVersion(versions))
     } else {
-      // Same record, already restored: keep the user's current pick, just
-      // re-resolve it against the latest versions array (e.g. after a refresh).
       setSelectedVersion((current) => {
-        if (!current) return persisted || getDefaultVersion(versions)
-        return versions.find(
-          (v) => v.version === current.version && v.game_path === current.game_path
-        ) || persisted || getDefaultVersion(versions)
+        const match = current && versions.find((version) => current.version_id != null
+          ? version.version_id === current.version_id
+          : version.version === current.version && version.game_path === current.game_path)
+        return match || persisted || getDefaultVersion(versions)
       })
     }
     const loadPreviews = async () => {
@@ -309,7 +308,8 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
           const browseSteamAppId = (selectedVersion && selectedVersion.source === 'steam')
             ? (selectedVersion.source_app_id ?? selectedVersion.sourceAppId ?? null)
             : (game.steam_id || game.steam_appid || null)
-          const cacheKey = `${game.atlas_id || ''}:${game.f95_id || ''}:${game.lc_id || game.lcId || ''}:${browseSteamAppId || game.steam_id || game.steam_appid || ''}`
+          const savedArtwork = game.saved_wishlist_artwork || []
+          const cacheKey = `${game.wishlist_id || ''}:${savedArtwork.map(({ url }) => url).join('|')}:${game.atlas_id || ''}:${game.f95_id || ''}:${game.lc_id || game.lcId || ''}:${browseSteamAppId || game.steam_id || game.steam_appid || ''}`
           if (browsePreviewCacheRef.current.has(cacheKey)) {
             setPreviews(filterOutBanner(browsePreviewCacheRef.current.get(cacheKey), game.banner_url))
             return
@@ -345,9 +345,11 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
           })
           const safeUrls = Array.isArray(urls) ? urls : []
           const snapshotPreviews = splitPreviewUrls(game.preview_urls || game.previewUrls)
+          const downloadedUrls = new Set(savedArtwork.map(({ remoteUrl }) => remoteUrl))
           // Season trailers first, then the browse query result (which already
           // includes the season's screens), then the snapshot fallback.
-          const merged = [...new Set([...trailerUrls, ...safeUrls, ...(safeUrls.length === 0 && trailerUrls.length === 0 ? snapshotPreviews : [])])]
+          const remote = safeUrls.length === 0 && trailerUrls.length === 0 ? snapshotPreviews : safeUrls
+          const merged = [...new Set([...trailerUrls, ...savedArtwork.map(({ url }) => url), ...remote.filter(url => !downloadedUrls.has(url))])]
           browsePreviewCacheRef.current.set(cacheKey, merged)
           setPreviews(filterOutBanner(merged, game.banner_url))
           return
@@ -377,7 +379,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
       }
     }
     loadPreviews()
-  }, [game?.record_id, game?.versions, game?.selected_version_id, game?.banner_url, game?.isCatalogEntry, game?.atlas_id, game?.f95_id, game?.lc_id, game?.lcId, game?.steam_id, selectedVersion?.version_id, selectedVersion?.source_app_id, selectedVersion?.sourceAppId])
+  }, [game?.record_id, game?.versions, game?.selected_version_id, game?.banner_url, game?.isCatalogEntry, game?.atlas_id, game?.f95_id, game?.lc_id, game?.lcId, game?.steam_id, game?.saved_wishlist_artwork, selectedVersion?.version_id, selectedVersion?.source_app_id, selectedVersion?.sourceAppId])
 
   // Steam provides a poster thumbnail per trailer; fetch a url->thumbnail map so
   // the Videos section can show it instead of a video first-frame. Real records
@@ -438,6 +440,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
     setCatalogImportConflict(null)
     setLocalImportPath('')
     setLocalImportVersion('')
+    setLocalUseLatestVersion(false)
     setLocalImportStatus('')
     setLocalImportError('')
     setLocalImportDragging(false)
@@ -447,7 +450,6 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
     setShowLocalImportPanel(false)
     const nextRatings = buildPersonalRatingsDraft(game)
     setPersonalRatingsDraft(nextRatings)
-    setPersonalRatingsSaved(nextRatings)
     setPersonalRatingsError('')
     setPersonalRatingsBusy(false)
     return () => { cancelledWishCheck = true }
@@ -587,7 +589,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   // Escape closes the page, but only when nothing else owns the key: the
   // lightbox closes itself and open modals keep focus.
   useEffect(() => {
-    const modalOpen = ratingModalOpen || refreshModalOpen || installSourceModalOpen || uninstallPickerOpen || Boolean(folderError) || Boolean(dialog)
+    const modalOpen = ratingModalOpen || refreshModalOpen || installSourceModalOpen || uninstallPickerOpen || linuxLaunchOpen || Boolean(folderError) || Boolean(dialog)
     const onKey = (event) => {
       if (event.key !== 'Escape') return
       if (!escClosesDetail({
@@ -600,7 +602,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [lightboxIndex, ratingModalOpen, refreshModalOpen, installSourceModalOpen, uninstallPickerOpen, folderError, dialog, onBack])
+  }, [lightboxIndex, ratingModalOpen, refreshModalOpen, installSourceModalOpen, uninstallPickerOpen, linuxLaunchOpen, folderError, dialog, onBack])
 
   // Authoritative launch state, driven by the main process: RUNNING is held for
   // the lifetime of the game process (tracked launches) and released on exit.
@@ -678,8 +680,9 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   // Same rule as the context menu (gameContextMenu.js): the Browse exclusion
   // never hides an installed title, so the button is not offered for one.
   const canBlacklist = canManageWishlist && game.hasInstalledVersion !== true
+  const gogId = getMappedGogId(game)
   const versionOptions = sortVersionsDesc(game.versions || [])
-  const playableVersions = versionOptions.filter(isPlayableVersion)
+  const playableVersions = versionOptions.filter((version) => isPlayableVersion(version, gogId))
   // Match the build named in the bar, which can differ from the selected card
   // when a single playable build supplies the Play action.
   const toolbarVersion = playableVersions.length === 1 ? playableVersions[0] : actionVersion
@@ -690,7 +693,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
     version.source !== 'steam' && version.source !== 'gog' && !isSteamInstallPath(version.game_path),
   )
   const canLaunch = playableVersions.length > 0
-  const selectedVersionCanLaunch = isPlayableVersion(actionVersion)
+  const selectedVersionCanLaunch = isPlayableVersion(actionVersion, gogId)
   useEffect(() => {
     if (uninstallableVersions.length === 0 || launchState !== LAUNCH_STATE.IDLE) {
       setUninstallPickerOpen(false)
@@ -727,7 +730,6 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
     (actionVersion?.source === 'steam' && actionVersion?.source_app_id)
       ? String(actionVersion.source_app_id)
       : steamAppId
-  const gogId = getMappedGogId(game)
   const steam = isSteamGame(game)
   const developer = resolveDeveloper(game)
   const categories = splitCsv(game.category)
@@ -786,13 +788,11 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
     ...(steam ? [] : [['Category', game.category]]),
   ].filter(([, v]) => v !== undefined && v !== null && v !== '')
 
-  const localVersion = actionVersion?.version || selectedVersion?.version || game.versions?.[0]?.version || game.version || ''
   const localImportIsArchive = isArchiveSourcePath(localImportPath, localArchiveExtensions)
 
   // Folded so DLC render under the game they belong to instead of as a flat
   // run of identical Steam rows. The flat list stays for anything counting links.
   const externalLinkGroups = buildGroupedGameLinks(game)
-  const personalRatingsDirty = JSON.stringify(personalRatingsDraft) !== JSON.stringify(personalRatingsSaved)
   // Shared with RatingModal and electron/db/ratingCategories.js rather than
   // averaged here, because a private copy is exactly how this diverged: the
   // local one counted an unrated 0 as a score of zero and dragged the average
@@ -803,9 +803,11 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   // finished installing it (e.g. after the Install button handed off to Steam).
   // When the state flips, the backend heals the version path and we refresh the
   // page so the Play button and installed UI appear without a manual reload.
-  // Only runs for Steam-mapped, not-currently-launchable titles.
+  // An empty title can acquire its first Steam version. A missing local
+  // version must never inherit the title's Steam mapping during this poll.
+  const canPollSteam = !actionVersion || actionVersionIsSteam
   useEffect(() => {
-    if (!activeSteamAppId || selectedVersionCanLaunch || !game?.record_id) return undefined
+    if (!canPollSteam || !activeSteamAppId || selectedVersionCanLaunch || !game?.record_id) return undefined
     let cancelled = false
     const versionName = actionVersion?.version
     const tick = async () => {
@@ -828,17 +830,18 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
       cancelled = true
       clearInterval(id)
     }
-  }, [activeSteamAppId, selectedVersionCanLaunch, game?.record_id, actionVersion?.version, onRefresh])
+  }, [canPollSteam, activeSteamAppId, selectedVersionCanLaunch, game?.record_id, actionVersion?.version, onRefresh])
 
   // ── Handlers ──────────────────────────────────────────────────────────────
   const launchSelectedGame = async (version = actionVersion) => {
-    if (!isPlayableVersion(version) || launchState !== LAUNCH_STATE.IDLE) return
+    if (!isPlayableVersion(version, gogId) || launchState !== LAUNCH_STATE.IDLE) return
     closedDuringLaunchRef.current = false
     setLaunchState(LAUNCH_STATE.LAUNCHING)
     setLaunchError('')
     try {
       const result = await window.electronAPI.launchGame({ recordId: game.record_id, versionId: version.version_id, version: version.version })
       if (result?.success === false) throw new Error(result.error || 'The game could not be launched.')
+      if (result?.warning) showAlert('Launch notice', result.warning)
       // If the process already exited (crash, instant-close launcher stub), the
       // main process has told us so — don't claim RUNNING after the fact.
       if (closedDuringLaunchRef.current) return
@@ -869,8 +872,11 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   }
   // A Website link saved in the external links editor overrides the catalog's
   // site URL for the action button.
-  const manualWebsite = parseExternalIds(game.manual_external_ids).website
-  const websiteUrl = manualWebsite || game.siteUrl
+  const manualLinks = parseExternalIds(game.manual_external_ids)
+  const websiteUrl = manualLinks.website || buildThreadUrl({
+    siteUrl: game.siteUrl || game.site_url || manualLinks.f95_id,
+    f95Id: manualLinks.f95_id || game.f95_id || game.f95Id,
+  })
   const openWebsite = async () => {
     if (!websiteUrl) return
     await window.electronAPI.openExternalUrl(websiteUrl)
@@ -946,6 +952,10 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
       }
     : null
 
+  // The catalog's latest version string, used by the "Use latest version"
+  // toggle (#197) in the Library's Update / Import panel.
+  const latestVersionString = String(game?.latestVersion || game?.latest_version || '').trim()
+
   const chooseDefaultReplaceVersionId = (nextVersion = localImportVersion) => {
     const versions = game.versions || []
     if (versions.length === 0) return ''
@@ -971,7 +981,9 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
 
   const runLocalImport = async () => {
     const sourcePath = localImportPath
-    const version = String(localImportVersion || inferImportVersion(game, sourcePath)).trim()
+    const version = String(localUseLatestVersion && latestVersionString
+      ? latestVersionString
+      : localImportVersion || inferImportVersion(game, sourcePath)).trim()
     if (!sourcePath) {
       setLocalImportError('Choose a game folder, archive, or executable first.')
       return
@@ -1194,24 +1206,12 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
     }
   }
 
-  const updatePersonalRatingDraft = (field, value) => {
-    setPersonalRatingsError('')
-    setPersonalRatingsDraft((current) => ({
-      ...current,
-      [field]: normalizeRatingInput(value),
-    }))
-  }
-
   const savePersonalRatings = async (draft) => {
     if (!canManagePersonalRatings || personalRatingsBusy) return
     setPersonalRatingsBusy(true)
     setPersonalRatingsError('')
     try {
-      // 0 is sent through as-is: the database stores it and every average
-      // excludes it, which is what makes a category skippable.
-      const payload = Object.fromEntries(
-        PERSONAL_RATING_CATEGORIES.map(({ key }) => [key, Number(draft?.[key]) || 0]),
-      )
+      const payload = getPersonalRatingsPayload(draft)
       const result = await window.electronAPI.setGamePersonalRatings?.(game.record_id, payload)
       if (!result?.success) throw new Error(result?.error || 'Personal rating update failed')
       const saved = Object.fromEntries(
@@ -1221,7 +1221,6 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
         ]),
       )
       setPersonalRatingsDraft(saved)
-      setPersonalRatingsSaved(saved)
       setRatingModalOpen(false)
       onRefresh?.(game.record_id)
     } catch (err) {
@@ -1286,34 +1285,16 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
 
   const removeTitleFromLibrary = async () => {
     if (!canManageLocalTitle) return
-    openConfirm({
-      title: 'Remove title from library',
-      body: `Remove "${game.title}" from the local library?\n\nGame files will be kept on disk.`,
-      confirmLabel: 'Remove Title',
-      tone: 'danger',
-      onConfirm: () => runDialogAction(async () => {
-        const result = await window.electronAPI.deleteTitle({ recordId: game.record_id, deleteFiles: false })
-        if (!result.success) { showAlert('Remove failed', result.error || 'Unknown error'); return }
-        onBack?.()
-      }),
-    })
+    openConfirm(titleDeletionConfirmation(game, false, {
+      runDialogAction, showAlert, onSuccess: onBack,
+    }))
   }
 
   const deleteTitleAndFiles = async () => {
     if (!canManageLocalTitle) return
-    const versionPaths = (game.versions || []).map((v) => v.game_path).filter(Boolean)
-    const pathList = versionPaths.length ? `\n\nFolders to delete:\n${versionPaths.join('\n')}` : '\n\nNo linked folders were found.'
-    openConfirm({
-      title: 'Delete title and files',
-      body: `Delete "${game.title}" and all linked files from disk?${pathList}\n\nThis cannot be undone.`,
-      confirmLabel: 'Delete Everything',
-      tone: 'danger',
-      onConfirm: () => runDialogAction(async () => {
-        const result = await window.electronAPI.deleteTitle({ recordId: game.record_id, deleteFiles: true })
-        if (!result.success) { showAlert('Delete failed', result.error || 'Unknown error'); return }
-        onBack?.()
-      }),
-    })
+    openConfirm(titleDeletionConfirmation(game, true, {
+      runDialogAction, showAlert, onSuccess: onBack,
+    }))
   }
 
   const refreshMetadataAndImages = () => {
@@ -1342,9 +1323,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
 
   const selectVersion = async (version) => {
     setSelectedVersion(version)
-    // A manual pick counts as this record's restored selection so the restore
-    // effect preserves it on subsequent re-renders.
-    if (game?.record_id) restoredSelectionForRecordRef.current = game.record_id
+    manualSelectionRecordRef.current = game?.record_id
     if (!canManageLocalTitle || !game?.record_id || !version?.version_id) return
     const result = await window.electronAPI.setSelectedGameVersion(
       game.record_id,
@@ -1447,6 +1426,8 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
           else playVersion(playableVersions[0])
         }}
         playOpensPicker={playableVersions.length > 1}
+        onOpenLinuxLaunchOptions={window.electronAPI?.isLinux?.() && canManageLocalTitle && actionVersion?.exec_path && actionVersion?.source !== 'steam'
+          ? () => setLinuxLaunchRecordId(game.record_id) : null}
         onOpenProperties={() => openProperties()}
         onToggleWishlist={toggleWishlist}
         onToggleFavorite={toggleFavorite}
@@ -1473,6 +1454,10 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
         showInfo={showInfo}
         onToggleInfo={() => setInfoVisibility({ recordId: detailRecordId, open: !showInfo })}
       />
+
+      {linuxLaunchOpen && (
+        <LinuxLaunchOptions key={game.record_id} recordId={game.record_id} onClose={() => setLinuxLaunchRecordId(null)} />
+      )}
 
       {(canManageLocalTitle || canManageWishlist) && showLocalImportPanel && (
         <section className="mx-6 mt-3 border border-border bg-secondary p-4">
@@ -1537,7 +1522,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
                 if (importPanelMode === 'catalog') setCatalogImportVersion(event.target.value)
                 else setLocalImportVersion(event.target.value)
               }}
-              disabled={localImportBusy || catalogImportBusy}
+              disabled={localImportBusy || catalogImportBusy || (importPanelMode === 'local' && localUseLatestVersion)}
               className="bg-secondary border border-border p-2"
               placeholder="Version"
             />
@@ -1558,6 +1543,18 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginTop: 10, flexWrap: 'wrap' }}>
             {importPanelMode === 'local' && (
               <>
+                <LatestVersionToggle
+                  latestVersion={latestVersionString}
+                  checked={localUseLatestVersion}
+                  disabled={localImportBusy}
+                  onChange={(checked, latest) => {
+                    setLocalUseLatestVersion(checked)
+                    if (checked) {
+                      setLocalImportVersion(latest)
+                      if (localReplaceExisting && !localReplaceVersionId) setLocalReplaceVersionId(chooseDefaultReplaceVersionId(latest))
+                    }
+                  }}
+                />
                 <label style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13 }}>
                   <input
                     type="checkbox"
@@ -1669,6 +1666,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
       {showInfo && (
         <InfoPanel
           game={game}
+          selectedVersion={selectedVersion}
           latestVersion={latestVersion}
           isUpdateAvailable={game.isUpdateAvailable}
         />
@@ -1979,6 +1977,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
         confirmLabel={dialog?.confirmLabel}
         cancelLabel={dialog?.cancelLabel}
         tone={dialog?.tone}
+        checkboxLabel={dialog?.checkboxLabel}
         alert={dialog?.alert}
         busy={dialogBusy}
         onConfirm={dialog?.onConfirm}

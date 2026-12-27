@@ -5,13 +5,13 @@
 // CDN host, or a different source host (devs re-upload identical files to
 // Steam and F95 — same embedded hash). getPreviews must list it once, with
 // the disk file winning.
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 const fs = require('fs')
 const os = require('os')
 const path = require('path')
 
 const dbIndex = require('../electron/db/index.js')
-const { getPreviews, getBrowsePreviewUrls, getRemotePreviewUrls, getSteamMovieThumbnails } = require('../electron/db/media.js')
+const { getPreviews, getBrowsePreviewUrls, getRemotePreviewUrls, getRemoteBannerUrl, getAllDownloadableAssetUrlsForRecord, getSteamMovieThumbnails } = require('../electron/db/media.js')
 
 const freshDataDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-preview-dedupe-'))
 
@@ -114,6 +114,25 @@ describe('preview cross-representation dedupe (#301)', () => {
     const urls = await getPreviews(1, dataDir, false, { mode: 'stream' })
 
     expect(urls).toHaveLength(1)
+  })
+})
+
+describe('cold Steam season previews (#222)', () => {
+  it('resolves uncached catalog seasons for refresh and includes their screenshots once fetched', async () => {
+    await openFreshDatabase()
+    await insertGame(1)
+    await linkSteam(1, 100)
+    await run('INSERT INTO atlas_data (atlas_id, external_ids) VALUES (1, ?)', [
+      JSON.stringify({ steam_appid: '100', steam_appids: [100, 200] }),
+    ])
+    const { getSteamPreviewAppIds } = require('../electron/db/steam.js')
+    expect(await getSteamPreviewAppIds(1)).toEqual([100, 200])
+    await run('INSERT INTO steam_data (steam_id) VALUES (200)')
+    await addSteamScreen(200, 'https://steam.test/season2.jpg')
+    expect(await getRemotePreviewUrls(1)).toContain('https://steam.test/season2.jpg')
+    await run('UPDATE steam_mappings SET steam_id = 300 WHERE record_id = 1')
+    expect(await getSteamPreviewAppIds(1)).toEqual([300])
+    expect(await getRemotePreviewUrls(1)).not.toContain('https://steam.test/season2.jpg')
   })
 })
 
@@ -407,4 +426,112 @@ describe('Steam trailers survive source priority (#301)', () => {
     expect(urls).toContain(shot(101))
     expect(urls).toContain(shot(102))
   })
+})
+
+it('uses the explicit Steam mapping over stale catalog screenshots (#223)', async () => {
+  await openFreshDatabase()
+  await insertGame()
+  await linkSteam(1, 2076030)
+  await run('INSERT INTO atlas_data (atlas_id, external_ids) VALUES (1, ?)', [JSON.stringify({ steam_appid: '2475780' })])
+  await run('INSERT INTO steam_data (steam_id, atlas_id) VALUES (2475780, 1)')
+  const mirador = 'https://cdn.akamai.steamstatic.com/steam/apps/2076030/mirador.jpg'
+  const shrink = 'https://cdn.akamai.steamstatic.com/steam/apps/2475780/shrink.jpg'
+  await addSteamScreen(2076030, mirador)
+  await addSteamScreen(2475780, shrink)
+  expect(await getRemotePreviewUrls(1)).toEqual([mirador])
+  // The assertion is about SQLite linkage, not the live Steam Store API.
+  const lookup = vi.spyOn(require('axios'), 'get').mockResolvedValue({ data: {} })
+  try {
+    const assets = await getAllDownloadableAssetUrlsForRecord(1)
+    expect(assets.filter(asset => asset.assetType === 'steam_screenshot').map(asset => asset.url)).toEqual([mirador])
+  } finally {
+    lookup.mockRestore()
+  }
+})
+
+it('uses synced artwork for a directly mapped F95 title before the Atlas-linked fallback', async () => {
+  await openFreshDatabase()
+  await insertGame(1)
+  const base = 'https://attachments.f95zone.to/2023/02/'
+  const directBanner = base + 'direct-banner.jpg'
+  const directScreen = base + 'direct-screen.jpg'
+  await run('INSERT INTO f95_zone_data (f95_id, atlas_id, banner_url, screens) VALUES (?, ?, ?, ?)',
+    [1, 1, base + 'atlas-banner.jpg', base + 'atlas-screen.jpg'])
+  await run('INSERT INTO f95_zone_data (f95_id, banner_url, screens) VALUES (?, ?, ?)', [2, directBanner, directScreen])
+  await run('INSERT INTO f95_zone_mappings (record_id, f95_id) VALUES (1, 2)')
+  const options = { sourceOrder: ['f95'] }
+  expect(await getRemoteBannerUrl(1, options)).toBe(directBanner)
+  expect(await getRemotePreviewUrls(1, options)).toEqual([directScreen])
+  expect((await getAllDownloadableAssetUrlsForRecord(1, options)).map(asset => asset.url))
+    .toEqual(expect.arrayContaining([directBanner, directScreen]))
+  await run('DELETE FROM f95_zone_data WHERE f95_id = 2')
+  expect(await getRemoteBannerUrl(1, options)).toBe(base + 'atlas-banner.jpg')
+  expect(await getRemotePreviewUrls(1, options)).toEqual([base + 'atlas-screen.jpg'])
+})
+
+it('uses the current AtlasDB artwork for an F95-only saved Wishlist snapshot', async () => {
+  await openFreshDatabase()
+  const { getWishlistEntries } = require('../electron/db/wishlist')
+  const base = 'https://attachments.f95zone.to/2023/02/'
+  const older = base + 'old.jpg'
+  const fresh = base + 'fresh.jpg'
+  const other = 'https://cdn.example/cover.jpg'
+  await run('INSERT INTO f95_zone_data (f95_id, banner_url, screens) VALUES (?, ?, ?)', [2, fresh, fresh])
+  for (const [key, url] of [['f95:2', older], ['alt:f95:2', other]]) {
+    await run(`INSERT INTO wishlist_entries (identity_key, source, f95_id, title, banner_url, preview_urls, flagged_at)
+      VALUES (?, 'f95', 2, 'Fixture', ?, ?, 1)`, [key, url, url])
+  }
+  const entries = await getWishlistEntries()
+  const updated = entries.find(entry => entry.identity_key === 'f95:2')
+  expect(updated).toMatchObject({ banner_url: fresh, preview_urls: fresh })
+  const unchanged = entries.find(entry => entry.identity_key === 'alt:f95:2')
+  expect(unchanged).toMatchObject({ banner_url: other, preview_urls: other })
+})
+
+it('links a saved Wishlist entry to its Library detail by provider ID (#336)', async () => {
+  await openFreshDatabase()
+  await insertGame(7)
+  await linkSteam(7, 1072420)
+  for (const id of [1072420, 999]) {
+    await run('INSERT INTO wishlist_entries (identity_key, source, steam_id, title, flagged_at) VALUES (?, ?, ?, ?, 1)',
+      [`steam:${id}`, 'steam', id, 'Same title'])
+  }
+  const { getWishlistEntries } = require('../electron/db/wishlist')
+  const entries = await getWishlistEntries()
+  expect(entries.find(row => row.identity_key === 'steam:1072420').localRecordId).toBe(7)
+  expect(entries.find(row => row.identity_key === 'steam:999').localRecordId).toBeNull()
+})
+
+it('supplies catalog likes, best community rating and thread dates for Wishlist sorting (#336)', async () => {
+  await openFreshDatabase()
+  await run("INSERT INTO f95_zone_data (f95_id, likes, rating, thread_updated) VALUES (10, 40, 3, 1717784940)")
+  await run("INSERT INTO lewdcorner_data (lc_id, likes, rating, thread_updated) VALUES (20, 219, 4, 1700000000)")
+  await run("INSERT INTO wishlist_entries (identity_key, source, f95_id, lc_id, title, flagged_at) VALUES ('f95:10', 'f95', 10, 20, 'Fixture', 1)")
+  const { getWishlistEntries } = require('../electron/db/wishlist')
+  const [entry] = await getWishlistEntries()
+  expect(Math.max(Number(entry.likes), Number(entry.lewdcornerLikes))).toBe(219)
+  expect(Math.max(Number(entry.rating), Number(entry.lewdcornerRating))).toBe(4)
+  expect(Number(entry.thread_updated)).toBe(1717784940)
+})
+
+it('shows legacy numbered downloads once in detail and Properties while retaining remote-only previews (#415)', async () => {
+  const { dataDir } = await openFreshDatabase()
+  await insertGame()
+  const base = 'https://attachments.f95zone.to/2023/07/'
+  await run('INSERT INTO f95_zone_data (f95_id, atlas_id, screens) VALUES (1, 1, ?)',
+    [['one.jpg', 'two.jpg', 'three.jpg'].map(name => base + name).join(',')])
+  const first = 'data/images/1/preview_f95_001_pr.webp'
+  const second = 'data/images/1/preview_f95_002_pr.webp'
+  await saveDownload(1, first, null, dataDir)
+  await saveDownload(1, second, null, dataDir)
+  const mode = { mode: 'download', sourceOrder: ['f95'] }
+  const urls = await getPreviews(1, dataDir, false, mode)
+  expect(urls).toHaveLength(3)
+  expect(urls[0]).toContain(first)
+  expect(urls[1]).toContain(second)
+  expect(urls[2]).toBe(base + 'three.jpg')
+  const items = await getPreviews(1, dataDir, false, mode, true)
+  expect(items.map(item => item.url)).toEqual(urls)
+  expect(items.map(item => item.identifier)).toEqual([first, second, base + 'three.jpg'])
+  expect(items.map(item => item.source)).toEqual(['f95', 'f95', 'f95'])
 })

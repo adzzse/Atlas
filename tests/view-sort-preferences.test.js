@@ -72,7 +72,7 @@ describe('view sort preferences', () => {
 test('App wires the saved order into both views and every filter sidebar', () => {
   const app = fs.readFileSync(path.join(__dirname, '..', 'src', 'App.jsx'), 'utf8')
 
-  expect(app).toContain("applyViewSort('local'")
-  expect(app).toContain("applyViewSort('wishlist'")
-  expect(app.match(/onFilterChange=\{handleViewFilterChange\}/g)).toHaveLength(3)
+  expect(app).toContain("filtersForView('local')")
+  expect(app).toContain("filtersForView('wishlist')")
+  expect(app.match(/onSortChange=\{handleSortChange\}/g)).toHaveLength(3)
 })

@@ -1,6 +1,7 @@
 'use strict'
 
 const dbModule = require('./index')
+const { extractSteamAppIds } = require('./catalogIndex')
 const getDb = () => dbModule.db
 
 const parseSteamIdFromExternalIds = (raw) => {
@@ -36,6 +37,26 @@ const getSteamIDbyRecord = (recordId) => {
     );
   });
 };
+
+// Resolve preview sources before fetching metadata: uncached seasons have no
+// steam_data row yet. A local correction outside the catalog set takes priority.
+const getSteamPreviewAppIds = async (recordId) => {
+  const rows = await new Promise((resolve, reject) => getDb().all(
+    `SELECT m.steam_id, a.external_ids, v.source_app_id
+     FROM games g
+     LEFT JOIN steam_mappings m ON m.record_id = g.record_id
+     LEFT JOIN atlas_mappings am ON am.record_id = g.record_id
+     LEFT JOIN atlas_data a ON a.atlas_id = am.atlas_id
+     LEFT JOIN versions v ON v.record_id = g.record_id AND v.source = 'steam'
+     WHERE g.record_id = ?`,
+    [recordId], (err, result) => err ? reject(err) : resolve(result),
+  ))
+  const mapped = Number(rows[0]?.steam_id)
+  const catalog = extractSteamAppIds(rows[0]?.external_ids).map(({ appid }) => Number(appid))
+  const ids = [mapped, ...rows.map(row => Number(row.source_app_id))]
+  if (!mapped || catalog.includes(mapped)) ids.push(...catalog)
+  return [...new Set(ids.filter(id => Number.isSafeInteger(id) && id > 0))]
+}
 
 const addSteamMapping = (recordId, steamId) => {
   return new Promise((resolve, reject) => {
@@ -125,7 +146,7 @@ const getSteamScreensUrlList = (steamId) => {
 // through a direct steam_mapping or because an Atlas/f95 record lists the appid
 // in its external_ids. Used to merge a scanned Steam install into the existing
 // title as another version instead of creating a duplicate.
-const findRecordBySteamId = (steamId) => {
+const findRecordBySteamId = (steamId, f95Id = null) => {
   return new Promise((resolve, reject) => {
     if (!steamId) {
       resolve(null);
@@ -133,8 +154,9 @@ const findRecordBySteamId = (steamId) => {
     }
     const id = String(steamId);
     getDb().get(
-      `SELECT record_id FROM steam_mappings WHERE steam_id = ? LIMIT 1`,
-      [steamId],
+      `SELECT record_id FROM versions WHERE source = 'steam' AND source_app_id = ?
+       UNION ALL SELECT record_id FROM steam_mappings WHERE steam_id = ? LIMIT 1`,
+      [id, steamId],
       (err, row) => {
         if (err) {
           reject(err);
@@ -183,7 +205,17 @@ const findRecordBySteamId = (steamId) => {
               [steamId],
               (err3, row3) => {
                 if (err3) reject(err3);
-                else resolve(row3?.record_id || null);
+                else if (row3?.record_id || !f95Id) resolve(row3?.record_id || null);
+                else {
+                  // Seasons can share a thread before the catalog links their app IDs.
+                  // Multiple local editions on that thread make an automatic merge ambiguous.
+                  getDb().get(
+                    `SELECT MIN(record_id) AS record_id FROM f95_zone_mappings
+                     WHERE f95_id = ? HAVING COUNT(DISTINCT record_id) = 1`,
+                    [f95Id],
+                    (error, match) => error ? reject(error) : resolve(match?.record_id || null),
+                  );
+                }
               },
             );
           },
@@ -224,6 +256,7 @@ const findAtlasBySteamId = (steamId) => {
 
 module.exports = {
   getSteamIDbyRecord,
+  getSteamPreviewAppIds,
   addSteamMapping,
   recordHasSteamMapping,
   uniqueSteamVersionLabel,

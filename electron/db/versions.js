@@ -5,7 +5,7 @@ const fs = require('fs')
 const fsPromises = fs.promises
 const dbModule = require('./index')
 const getDb = () => dbModule.db
-const { toLocalAssetPath, normalizeMediaStorageMode, remoteBannerExpression,
+const { remoteBannerExpression,
         buildBannerJoinClauses, buildBannerSelectFields, getAssetBasePath } = require('./helpers')
 const { calculatePathSize } = require('../pathSize')
 const { effectiveTitlePlaystate } = require('./playstates')
@@ -355,7 +355,7 @@ const addVersion = async (game, recordId) => {
   });
 };
 
-const upsertVersion = async (game, recordId) => {
+const upsertVersion = async (game, recordId, { matchByPath = true } = {}) => {
   const version = normalizeVersionName(game.version);
   const folder = String(game.folder || game.game_path || "");
   const executable =
@@ -404,7 +404,9 @@ const upsertVersion = async (game, recordId) => {
       );
     };
 
-    if (!folder) {
+    // A Steam poll already knows its target. Import-style path repair could
+    // otherwise reassign a different version that shares the install folder.
+    if (!folder || !matchByPath) {
       writeVersion();
       return;
     }
@@ -458,17 +460,23 @@ const updateVersion = (version, record_id) => {
     }
 
     const applyUpdate = () => {
+      // A replacement import supplies both fields. Never pair a partial edit
+      // with a provider or product left over from the previous installation.
+      const hasProduct = version.source && version.sourceAppId;
       const params = [
         nextVersionName,
         version.game_path,
         version.exec_path,
+        hasProduct ? version.source : null,
+        hasProduct ? version.sourceAppId : null,
         record_id,
       ];
       const identityClause = versionId > 0 ? "rowid = ?" : "version = ?";
       params.push(versionId > 0 ? versionId : previousVersion);
 
       getDb().run(
-        `UPDATE versions SET version = ?, game_path = ?, exec_path = ?
+        `UPDATE versions SET version = ?, game_path = ?, exec_path = ?,
+           source = COALESCE(?, source), source_app_id = COALESCE(?, source_app_id)
          WHERE record_id = ? AND ${identityClause}`,
         params,
         function (err) {
@@ -682,6 +690,8 @@ function mapVersionRow(row, forceInstalled = false, options = {}) {
   const isInstalled = forceInstalled || (hasGamePath && hasExecPath);
 
   return {
+    launch_program: row.launch_program,
+    launch_arguments: row.launch_arguments,
     version_id: row.version_id ?? row.rowid,
     version: row.version,
     game_path: row.game_path,
@@ -694,6 +704,7 @@ function mapVersionRow(row, forceInstalled = false, options = {}) {
     playstate: row.playstate ?? null,
     source: row.source ?? null,
     source_app_id: row.source_app_id ?? null,
+    steam_library_capsule: row.steam_library_capsule ?? null,
     isInstalled,
     installState: skipPathValidation && hasPathValue && !forceInstalled
       ? "pending"
@@ -703,11 +714,10 @@ function mapVersionRow(row, forceInstalled = false, options = {}) {
   };
 }
 
-// Library lists and Browse share provider-specific launcher rules.
-function mapLibraryVersionRow(row, { steam_id, gog_id }, options) {
-  const providerInstalled = (Boolean(steam_id) && isSteamInstallPath(row.game_path)) ||
-    (Boolean(gog_id) && (row.in_place === 1 || Boolean(row.game_path)));
-  return mapVersionRow(row, providerInstalled, options);
+// Only Steam can report installation from a provider path alone. A Galaxy
+// version with no executable still goes through the actual folder check.
+function mapLibraryVersionRow(row, { steam_id }, options) {
+  return mapVersionRow(row, Boolean(steam_id) && isSteamInstallPath(row.game_path), options);
 }
 
 // Uninstall keeps the version rows. A finished title with no remaining install
@@ -804,8 +814,9 @@ const getVersionForRecord = (recordId, version, versionId) => {
          v.playstate,
          v.source,
          v.source_app_id,
-         sm.steam_id
+         sm.steam_id, g.launch_program, g.launch_arguments
        FROM versions v
+       JOIN games g ON g.record_id = v.record_id
        LEFT JOIN steam_mappings sm ON v.record_id = sm.record_id
        WHERE v.record_id = ?${versionClause}
        ORDER BY v.date_added DESC, v.version DESC
@@ -930,7 +941,7 @@ const getGame = (recordId, appPath, isDev, mediaStorageMode = "stream") => {
         games.creator as creator,
         games.engine as engine,
         games.description,
-        games.notes,
+        games.notes, games.launch_program, games.launch_arguments,
         COALESCE(games.is_favorite, 0) as is_favorite,
         games.playstate as playstate,
         game_personal_ratings.story as personal_rating_story,
@@ -1027,8 +1038,9 @@ ${bannerJoinClauses}
       }
       // Fetch versions separately
       getDb().all(
-        `SELECT rowid AS version_id, version, game_path, exec_path, in_place, last_played, version_playtime, folder_size, date_added, playstate, source, source_app_id
+        `SELECT versions.rowid AS version_id, version, game_path, exec_path, in_place, last_played, version_playtime, folder_size, date_added, playstate, source, source_app_id, steam_data.library_capsule AS steam_library_capsule
          FROM versions
+         LEFT JOIN steam_data ON versions.source = 'steam' AND steam_data.steam_id = versions.source_app_id
          WHERE record_id = ?`,
         [recordId],
         (err, versionRows) => {
@@ -1087,7 +1099,7 @@ const getGames = (
         games.creator as creator,
         games.engine as engine,
         games.description,
-        games.notes,
+        games.notes, games.launch_program, games.launch_arguments,
         COALESCE(games.is_favorite, 0) as is_favorite,
         games.playstate as playstate,
         game_personal_ratings.story as personal_rating_story,
@@ -1183,8 +1195,9 @@ ${bannerJoinClauses}
 
     // Query to aggregate versions for each game
     const versionsQuery = `
-      SELECT rowid AS version_id, record_id, version, game_path, exec_path, in_place, last_played, version_playtime, folder_size, date_added, playstate, source, source_app_id
+      SELECT versions.rowid AS version_id, record_id, version, game_path, exec_path, in_place, last_played, version_playtime, folder_size, date_added, playstate, source, source_app_id, steam_data.library_capsule AS steam_library_capsule
       FROM versions
+      LEFT JOIN steam_data ON versions.source = 'steam' AND steam_data.steam_id = versions.source_app_id
     `;
 
     // Execute main query
@@ -1418,10 +1431,12 @@ const getCatalogGamesFromUnion = (appPath, isDev, options = {}) => {
       searchText = urlId.query;
     }
     const buildLikeTerm = (value) => `%${escapeLike(value).toLowerCase()}%`;
+    // Same splitting as catalogIndex.js and the renderer (#192, #226).
     const searchTerms = searchText
       .split(/\s+/)
       .map((term) => term.trim())
-      .filter((term) => term && !term.startsWith('-'));
+      .filter((term) => term && !term.startsWith('-'))
+      .flatMap((term) => term.split(/[_-]+/).filter(Boolean));
     const searchParams = [];
     // A steamId search also reaches through atlas_external_steam, which holds
     // EVERY appid for a game rather than the single MIN(steam_id) the tile
@@ -2328,7 +2343,7 @@ const getCatalogGamesFromUnion = (appPath, isDev, options = {}) => {
           }
           const placeholders = atlasIds.map(() => '?').join(', ');
           getDb().all(
-            `SELECT steam_id, atlas_id, title, release_date
+            `SELECT steam_id, atlas_id, title, library_capsule, release_date
                FROM steam_data
               WHERE atlas_id IN (${placeholders})
               ORDER BY atlas_id, steam_id`,
@@ -2378,6 +2393,7 @@ const getCatalogGamesFromUnion = (appPath, isDev, options = {}) => {
                   version: String(s.title || `Season ${index + 1}`),
                   source: 'steam',
                   source_app_id: String(s.steam_id),
+                  steam_library_capsule: s.library_capsule,
                   game_path: '',
                   exec_path: '',
                   isInstalled: false,
@@ -2597,6 +2613,7 @@ module.exports = {
   checkRecordExist,
   checkPathExist,
   getVersionForRecord,
+  isSteamInstallPath,
   getVersionById,
   getInstalledVersionsForRecord,
   getVersionPathsForRecord,

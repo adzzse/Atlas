@@ -12,7 +12,6 @@ const {
   markCatalogIndexStale,
 } = require('./catalogIndex')
 const { runBackgroundCatalogIndexRebuild } = require('./catalogIndexBackground')
-const { isNewerVersion } = require('../utils/versionUtils')
 
 // Update packages identify rows by atlas_id; f95/lewdcorner payloads carry it
 // too, which is what lets one delta be reprojected without a full rebuild.
@@ -276,6 +275,33 @@ const applyFullSnapshotPrune = async (db, data, snapshotDate, trusted) => {
   return summary;
 };
 
+// Deletes .update packages older than an applied full snapshot (#232). Which
+// packages have been applied lives in the `updates` table, so nothing re-
+// downloads them, and the snapshot supersedes their content. The snapshot and
+// newer packages stay: they are what a later re-read would start from.
+const pruneUpdateFilesBefore = async (updatesDir, snapshotDate) => {
+  const cutoff = Number(snapshotDate);
+  if (!Number.isFinite(cutoff) || cutoff <= 0) return 0;
+  let names;
+  try {
+    names = await fs.promises.readdir(updatesDir);
+  } catch {
+    return 0;
+  }
+  let removed = 0;
+  for (const name of names) {
+    const match = /^(\d+)\.update$/.exec(name);
+    if (!match || Number(match[1]) >= cutoff) continue;
+    try {
+      await fs.promises.unlink(path.join(updatesDir, name));
+      removed++;
+    } catch (err) {
+      console.warn(`Unable to remove superseded update file ${name}:`, err.message);
+    }
+  }
+  return removed;
+};
+
 const checkDbUpdates = async (updatesDir, mainWindow) => {
   const axios = require("axios");
   const fs = require("fs");
@@ -288,6 +314,10 @@ const checkDbUpdates = async (updatesDir, mainWindow) => {
   // date incrementally instead of rebuilt from scratch after every sync.
   const touchedAtlasIds = new Set();
   let snapshotApplied = false;
+  // Newest package explicitly flagged as a full snapshot in this run. Only a
+  // trusted flag counts: an unflagged package is assumed to be a snapshot for
+  // pruning rows, but deleting files on a guess is not worth the risk.
+  let trustedSnapshotDate = 0;
 
   // Reuse a single keep-alive connection for the manifest and every package
   // download. Without this, axios opens a fresh TCP + TLS connection per
@@ -519,6 +549,10 @@ const checkDbUpdates = async (updatesDir, mainWindow) => {
         );
       });
 
+      // Only once the package is recorded as applied, so a failed insert never
+      // leads to deleting the packages it was meant to supersede.
+      if (isSnapshot && trusted) trustedSnapshotDate = Math.max(trustedSnapshotDate, Number(date) || 0);
+
       processed++;
       mainWindow.webContents.send("db-update-progress", {
         text: `Processed Update ${processed}/${total}`,
@@ -545,6 +579,11 @@ const checkDbUpdates = async (updatesDir, mainWindow) => {
       }
     }
 
+    if (trustedSnapshotDate > 0) {
+      const removed = await pruneUpdateFilesBefore(updatesDir, trustedSnapshotDate);
+      if (removed > 0) console.log(`Removed ${removed} update file(s) superseded by snapshot ${trustedSnapshotDate}`);
+    }
+
     // Bring the browse index in line with what just landed. Incremental for a
     // normal delta (only the ids actually present in the packages); a snapshot
     // prune can delete arbitrary rows, so that case is flagged stale and picked
@@ -560,8 +599,16 @@ const checkDbUpdates = async (updatesDir, mainWindow) => {
           console.warn("background catalog_index rebuild after snapshot failed:", err.message);
         });
       } else if (touchedAtlasIds.size > 0) {
-        const { refreshed } = await refreshCatalogIndexForAtlasIds([...touchedAtlasIds]);
+        const { refreshed, needsRebuild } = await refreshCatalogIndexForAtlasIds([...touchedAtlasIds]);
         console.log(`catalog_index: refreshed ${refreshed} of ${touchedAtlasIds.size} touched entries`);
+        // A deleted title or unlinked Steam appid leaves provider rows without a
+        // tile, and only the full rebuild projects those (#499).
+        if (needsRebuild) {
+          await markCatalogIndexStale("provider rows lost their title");
+          runBackgroundCatalogIndexRebuild().catch((err) => {
+            console.warn("background catalog_index rebuild after sync failed:", err.message);
+          });
+        }
       }
     } catch (indexErr) {
       console.warn("catalog_index refresh after update failed:", indexErr.message);
@@ -589,3 +636,4 @@ const checkDbUpdates = async (updatesDir, mainWindow) => {
 module.exports = {
   checkDbUpdates,
 }
+module.exports.__testables = { pruneUpdateFilesBefore }

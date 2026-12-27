@@ -22,7 +22,7 @@ function settingsHandlers(status = 'idle') {
     module: { exports: {} }, console: { error: vi.fn() },
     require: (name) => name === 'electron'
       ? { ipcMain: { handle: (channel, fn) => handlers.set(channel, fn) }, BrowserWindow: { getAllWindows: () => [] } }
-      : name === 'fs' ? { ...fs, writeFileSync } : require(name),
+      : name === '../config/writeConfigAtomic' ? { writeConfigAtomic: writeFileSync } : require(name),
   }
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), sandbox, { filename: file })
   sandbox.module.exports(ctx)

@@ -1,9 +1,11 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
-import { builtInSavedFilters, getDefaultSortDirectionForSort, normalizeFilterState } from '../../hooks/useFilters.js'
+import { wishlistSortKeys, builtInSavedFilters, getDefaultSortDirectionForSort, normalizeFilterState } from '../../hooks/useFilters.js'
 import { useDebouncedSearch } from '../../hooks/useDebouncedSearch.js'
 import SavedFiltersPanel from './SavedFiltersPanel.jsx'
 import SearchScopePicker from './SearchScopePicker.jsx'
 import { PLAYSTATE_OPTIONS } from '../../utils/playstates.js'
+import { VERSION_SOURCE_OPTIONS } from '../../utils/versionSources.js'
+import { rankTagMatches } from '../../utils/tagSearch.js'
 
 // Collapsible accordion section — keeps the long filter list scannable so
 // the panel isn't one endless scroll (matches the grouped/accordion layout
@@ -99,8 +101,11 @@ const SearchSidebar = ({
   activeFilters = {},
   isCatalogMode = false,
   isWishlistMode = false,
+  isFavoritesMode = false,
   userSavedFilters = [],
   onSavedFilterSaved,
+  onSortChange,
+  onSaveViewDefault,
   onSearchChange,
   onFilterChange,
   onResetFilters,
@@ -119,6 +124,7 @@ const SearchSidebar = ({
   // corners are rounded and (in overlay mode) which edge it's pinned to.
   mode = "overlay",
   side = "right",
+  hasNavRail = false,
 }) => {
   const [tagSearch, setTagSearch] = useState("");
   const [highlightedTagIndex, setHighlightedTagIndex] = useState(-1);
@@ -170,11 +176,12 @@ const SearchSidebar = ({
     onFilterChange?.({ ...selectedFilters, ...changes });
   };
 
+  const setSort = onSortChange ?? updateFilters;
   const handleSortClick = (value) => {
     if (selectedFilters.sort === value) {
-      updateFilters({ sortDirection: selectedFilters.sortDirection === "asc" ? "desc" : "asc" });
+      setSort({ sortDirection: selectedFilters.sortDirection === "asc" ? "desc" : "asc" });
     } else {
-      updateFilters({ sort: value, sortDirection: getDefaultSortDirectionForSort(value) });
+      setSort({ sort: value, sortDirection: getDefaultSortDirectionForSort(value) });
     }
   };
 
@@ -189,31 +196,29 @@ const SearchSidebar = ({
   const catalogSortDirection = catalogActiveSort && catalogActiveSort.asc === selectedFilters.browseSort ? "asc" : "desc";
   const handleCatalogSortClick = (opt) => {
     if (catalogActiveSort?.key === opt.key) {
-      updateFilters({ browseSort: catalogSortDirection === "asc" ? opt.desc : opt.asc });
+      setSort({ browseSort: catalogSortDirection === "asc" ? opt.desc : opt.asc });
     } else {
       // Title reads most naturally A→Z; everything else defaults newest-first.
-      updateFilters({ browseSort: opt.key === "title" ? opt.asc : opt.desc });
+      setSort({ browseSort: opt.key === "title" ? opt.asc : opt.desc });
     }
   };
 
-  // Date slider drives the existing "custom" range as a rolling "last N days"
-  // window (0 = Any time). Derived from dateFrom so it stays in sync.
-  const dateSliderDays = useMemo(() => {
-    if (selectedFilters.dateRange === "custom" && selectedFilters.dateFrom && !selectedFilters.dateTo) {
-      const fromMs = Date.parse(`${selectedFilters.dateFrom}T00:00:00`);
-      if (Number.isFinite(fromMs)) {
-        return Math.max(0, Math.min(365, Math.round((Date.now() - fromMs) / 86400000)));
-      }
-    }
-    return 0;
-  }, [selectedFilters.dateRange, selectedFilters.dateFrom, selectedFilters.dateTo]);
+  // Browse compares date-only filters at local midnight. Count calendar dates
+  // inclusively, using UTC only for arithmetic so DST cannot add or drop a day.
+  const now = new Date();
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const dayMs = 86400000;
+  const fromDay = Date.parse(selectedFilters.dateFrom);
+  const dateSliderDays = selectedFilters.dateRange === "custom" && !selectedFilters.dateTo && Number.isFinite(fromDay)
+    ? Math.max(0, Math.min(365, 1 + (today - fromDay) / dayMs))
+    : 0;
 
   const handleDateSlider = (days) => {
     if (!days || days <= 0) {
       updateFilters({ dateRange: "any", dateFrom: "", dateTo: "" });
       return;
     }
-    const iso = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+    const iso = new Date(today - (days - 1) * dayMs).toISOString().slice(0, 10);
     updateFilters({
       dateRange: "custom",
       dateFrom: iso,
@@ -256,6 +261,7 @@ const SearchSidebar = ({
 
     const filterToSave = {
       id: existing?.id,
+      sortMode: isCatalogMode ? "catalog" : "local",
       name,
       filters: normalizeFilterState({ ...selectedFilters, text: searchText }),
     };
@@ -375,9 +381,8 @@ const SearchSidebar = ({
     [options.tags],
   );
 
-  const filteredTags = sortedTags.filter((tag) =>
-    tag.toLowerCase().includes(tagSearch.toLowerCase()),
-  );
+  // Prefix matches first (#400); see rankTagMatches.
+  const filteredTags = rankTagMatches(sortedTags, tagSearch);
 
   const dateFieldOptions = isCatalogMode
     ? [
@@ -415,7 +420,7 @@ const SearchSidebar = ({
   const containerClassName = [
     "w-[320px] bg-secondary border border-accent overflow-hidden shadow-2xl -webkit-app-region-no-drag flex-shrink-0",
     isOverlay ? "fixed" : "relative",
-    isOverlay && isLeft ? "left-0" : "",
+    isOverlay && isLeft && (hasNavRail ? "left-[max(60px,var(--nav-size))]" : "left-0"),
     isOverlay && !isLeft ? "right-0" : "",
   ].filter(Boolean).join(" ");
 
@@ -497,6 +502,16 @@ const SearchSidebar = ({
       <div className="h-[calc(100%-52px)] overflow-y-auto -webkit-app-region-no-drag">
         {showSavedView ? (
           <div className="p-1">
+            {onSaveViewDefault && <div className="p-2 border-b border-border">
+              <div className="text-sm text-text">{isCatalogMode ? "Browse" : isWishlistMode ? "Wishlist" : isFavoritesMode ? "Favorites" : "Library"} default</div>
+              <p className="text-xs text-muted mb-2">The default remembers changes to sorting. Other filters are saved only when you choose to save them.</p>
+              <div className="flex gap-2 flex-wrap">
+                <button type="button" className="px-2 py-1 rounded text-xs bg-tertiary hover:bg-highlight"
+                  onClick={() => { onResetFilters?.(); setShowSavedView(false); }}>Load default</button>
+                <button type="button" className="px-2 py-1 rounded text-xs bg-tertiary hover:bg-highlight"
+                  onClick={() => { if (onSaveViewDefault(null)) setShowSavedView(false); }}>Clear default criteria</button>
+              </div>
+            </div>}
             <SavedFiltersPanel
               userSavedFilters={userSavedFilters}
               activeSavedFilterId={activeSavedFilterId}
@@ -555,7 +570,7 @@ const SearchSidebar = ({
                 </span>
               </div>
               <div className="grid grid-cols-5 gap-1">
-                {SORT_OPTIONS.map((opt) => {
+                {SORT_OPTIONS.filter(opt => !isWishlistMode || wishlistSortKeys.has(opt.value)).map((opt) => {
                   const active = selectedFilters.sort === opt.value
                   return (
                     <button
@@ -652,7 +667,7 @@ const SearchSidebar = ({
                 <div className="flex items-center justify-between mb-1">
                   <span>Date limit</span>
                   <span className="text-[11px] text-muted">
-                    {dateSliderDays === 0 ? "Any time" : `Last ${dateSliderDays} days`}
+                    {dateSliderDays === 0 ? "Any time" : `Last ${dateSliderDays} ${dateSliderDays === 1 ? "day" : "days"}`}
                   </span>
                 </div>
                 <input
@@ -880,6 +895,31 @@ const SearchSidebar = ({
             </Collapsible>
           )}
 
+          {/* Version source (#348): where installed versions came from.
+              Library only; Browse rows have no local versions. */}
+          {!isCatalogMode && (
+            <Collapsible
+              title="Version Source"
+              badge={
+                (selectedFilters.versionSources.length || selectedFilters.excludedVersionSources.length)
+                  ? String(selectedFilters.versionSources.length + selectedFilters.excludedVersionSources.length)
+                  : ""
+              }
+            >
+              <div className="border border-border p-2 rounded bg-tertiary">
+                {VERSION_SOURCE_OPTIONS.map((opt) => (
+                  <div
+                    key={opt.value}
+                    className="flex items-center gap-2 py-1 text-sm hover:bg-highlight px-1 rounded"
+                  >
+                    <span className="flex-1">{opt.label}</span>
+                    {renderIncludeExcludeButtons("versionSources", "excludedVersionSources", opt.value)}
+                  </div>
+                ))}
+              </div>
+            </Collapsible>
+          )}
+
           {/* Ratings */}
           {!isCatalogMode && (
             <Collapsible title="Ratings">
@@ -1013,7 +1053,7 @@ const SearchSidebar = ({
                   <input
                     type="checkbox"
                     checked={selectedFilters.updateAvailable || false}
-                    onChange={() => updateFilters({ updateAvailable: !selectedFilters.updateAvailable })}
+                    onChange={() => updateFilters({ updateAvailable: !selectedFilters.updateAvailable, excludeUpdateAvailable: false })}
                     className="accent-accent -webkit-app-region-no-drag"
                   />
                   <span>Show only games with updates available</span>
@@ -1023,11 +1063,33 @@ const SearchSidebar = ({
                 <label className="flex items-center space-x-2 text-sm">
                   <input
                     type="checkbox"
+                    checked={selectedFilters.excludeUpdateAvailable || false}
+                    onChange={() => updateFilters({ excludeUpdateAvailable: !selectedFilters.excludeUpdateAvailable, updateAvailable: false })}
+                    className="accent-accent -webkit-app-region-no-drag"
+                  />
+                  <span>Hide games with updates available</span>
+                </label>
+              )}
+              {!isCatalogMode && (
+                <label className="flex items-center space-x-2 text-sm">
+                  <input
+                    type="checkbox"
                     checked={selectedFilters.favoritesOnly || false}
-                    onChange={() => updateFilters({ favoritesOnly: !selectedFilters.favoritesOnly })}
+                    onChange={() => updateFilters({ favoritesOnly: !selectedFilters.favoritesOnly, excludeFavorites: false })}
                     className="accent-accent -webkit-app-region-no-drag"
                   />
                   <span>Favorites only</span>
+                </label>
+              )}
+              {!isCatalogMode && (
+                <label className="flex items-center space-x-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={selectedFilters.excludeFavorites || false}
+                    onChange={() => updateFilters({ excludeFavorites: !selectedFilters.excludeFavorites, favoritesOnly: false })}
+                    className="accent-accent -webkit-app-region-no-drag"
+                  />
+                  <span>Hide favorites</span>
                 </label>
               )}
               {!isCatalogMode && (
@@ -1038,7 +1100,23 @@ const SearchSidebar = ({
                     onChange={() => updateFilters({ multipleInstalledVersions: !selectedFilters.multipleInstalledVersions })}
                     className="accent-accent -webkit-app-region-no-drag"
                   />
-                  <span>Show games with multiple installed versions</span>
+                  <span>Show games with at least</span>
+                  {/* Editing the count (#149) also turns the filter on, so a
+                      typed number is never silently ignored. Clicking an input
+                      inside a label does not toggle the label's checkbox. */}
+                  <input
+                    type="number"
+                    min={2}
+                    max={99}
+                    aria-label="Minimum installed versions"
+                    value={selectedFilters.minInstalledVersions || 2}
+                    onChange={(event) => {
+                      const value = Math.max(2, Math.min(99, Math.round(Number(event.target.value)) || 2))
+                      updateFilters({ minInstalledVersions: value, multipleInstalledVersions: true })
+                    }}
+                    className="w-12 bg-secondary text-text border border-border rounded-buttonTheme px-1 text-sm -webkit-app-region-no-drag"
+                  />
+                  <span>installed versions</span>
                 </label>
               )}
             </div>
@@ -1087,6 +1165,11 @@ const SearchSidebar = ({
           />
           {saveError && <div className="text-xs text-danger mt-2">{saveError}</div>}
           <div className="flex justify-end gap-2 mt-4">
+            {onSaveViewDefault && <button type="button" disabled={saveBusy}
+              className="px-3 py-1.5 rounded text-sm bg-tertiary hover:bg-highlight disabled:opacity-50"
+              onClick={() => {
+                if (onSaveViewDefault({ ...selectedFilters, text: debouncedSearchText })) closeSaveForm();
+              }}>Save as default</button>}
             <button onClick={closeSaveForm} disabled={saveBusy} className="px-3 py-1.5 rounded text-sm bg-tertiary hover:bg-highlight disabled:opacity-50">Cancel</button>
             {saveError === "A saved filter with this name already exists." && (
               <button onClick={() => handleSaveCurrentFilter({ overwrite: true })} disabled={saveBusy} className="px-3 py-1.5 rounded text-sm bg-tertiary hover:bg-highlight disabled:opacity-50">Overwrite</button>

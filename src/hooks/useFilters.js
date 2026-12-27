@@ -1,6 +1,7 @@
-import { useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback, useEffect, useRef } from 'react'
 import { getGameTitle, safeText } from '../utils/gameDisplay.js'
-import { effectiveTitlePlaystate } from '../utils/playstates.js'
+import { normalizePlaystate } from '../utils/playstates.js'
+import { VERSION_SOURCE_VALUES, versionSourceBucket } from '../utils/versionSources.js'
 import {
   DEFAULT_SEARCH_FIELD_IDS, LEGACY_SEARCH_TYPE_FIELDS, SEARCH_PREFIX_FIELDS,
   normalizeSearchFieldIds,
@@ -82,6 +83,8 @@ export const defaultFilters = {
   excludedTags: [],
   playstates: [],
   excludedPlaystates: [],
+  versionSources: [],
+  excludedVersionSources: [],
   sort: 'name',
   sortDirection: 'asc',
   dateField: 'none',
@@ -95,6 +98,9 @@ export const defaultFilters = {
   tagLogic: 'AND',
   updateAvailable: false,
   favoritesOnly: false,
+  // Exclude sides of the two toggles above (#111).
+  excludeUpdateAvailable: false,
+  excludeFavorites: false,
   // Collection membership. Ids are numeric collection ids, plus the literal
   // 'uncategorized' sentinel for titles that belong to no collection. Empty =
   // no collection constraint. Distinct from `category`, which is the
@@ -112,6 +118,9 @@ export const defaultFilters = {
   includeUninstalled: true,
   installState: 'all',
   multipleInstalledVersions: false,
+  // Threshold for multipleInstalledVersions (#149); 2 keeps the old toggle's
+  // "more than one" meaning for filters saved before the count existed.
+  minInstalledVersions: 2,
   // Which unseen titles to show, resolved in main against the watermark there;
   // the renderer only carries the choice. null = no constraint.
   lastSeen: null,
@@ -131,6 +140,8 @@ const arrayFilterKeys = [
   'excludedTags',
   'playstates',
   'excludedPlaystates',
+  'versionSources',
+  'excludedVersionSources',
 ]
 const searchTypes = ['all', 'title', 'creator', 'atlasId', 'f95Id', 'lewdcornerId', 'steamId', 'anyId']
 const sourceTypes = ['all', 'f95', 'lewdcorner', 'steam', 'atlas']
@@ -152,6 +163,8 @@ const sortTypes = [
   'fileSize',
   'personalRating',
 ]
+export const wishlistSortKeys = new Set(['name', 'creator', 'lastUpdated', 'likes', 'rating', 'newRelease', 'dateAdded'])
+
 const defaultDescSortTypes = ['newRelease', 'dateAdded', 'lastUpdated', 'likes', 'views', 'rating', 'installedVersionCount', 'newlyInstalled', 'newlyPlayed', 'playtime', 'fileSize', 'personalRating']
 
 export const getDefaultSortDirectionForSort = (sort) =>
@@ -255,6 +268,12 @@ export const normalizeFilterState = (filters = {}) => {
   merged.excludedStatuses = merged.excludedStatuses.filter((value) => !includesExact(merged.status, value))
   merged.excludedTags = merged.excludedTags.filter((value) => !includesTag(merged.tags, value))
   merged.excludedPlaystates = merged.excludedPlaystates.filter((value) => !includesExact(merged.playstates, value))
+  // A saved filter is the only way an unknown bucket can arrive; drop it rather
+  // than match nothing. Exclude wins over include, as for the lists above.
+  merged.excludedVersionSources = merged.excludedVersionSources.filter((value) => VERSION_SOURCE_VALUES.includes(value))
+  merged.versionSources = merged.versionSources.filter(
+    (value) => VERSION_SOURCE_VALUES.includes(value) && !merged.excludedVersionSources.includes(value),
+  )
   merged.text = String(merged.text || '').trim()
   merged.type = normalizeSearchType(merged.type)
   // `searchFields` wins when present. When it isn't, this is either a fresh
@@ -297,6 +316,13 @@ export const normalizeFilterState = (filters = {}) => {
   merged.tagLogic = merged.tagLogic === 'OR' ? 'OR' : 'AND'
   merged.updateAvailable = merged.updateAvailable === true
   merged.favoritesOnly = merged.favoritesOnly === true
+  // Include and exclude together match nothing. The sidebar never sets both,
+  // so a pair can only come from an edited saved filter; exclude wins, as it
+  // does for tags (an excluded tag drops out of the included list above).
+  merged.excludeUpdateAvailable = merged.excludeUpdateAvailable === true
+  merged.excludeFavorites = merged.excludeFavorites === true
+  if (merged.excludeUpdateAvailable) merged.updateAvailable = false
+  if (merged.excludeFavorites) merged.favoritesOnly = false
   merged.wishlistOnly = merged.wishlistOnly === true
   const personalRatingMin = Number(merged.personalRatingMin)
   merged.personalRatingMin = Number.isFinite(personalRatingMin)
@@ -320,6 +346,10 @@ export const normalizeFilterState = (filters = {}) => {
     ? Math.max(0, Math.min(5, Math.round(communityRatingMin * 10) / 10))
     : 0
   merged.multipleInstalledVersions = merged.multipleInstalledVersions === true
+  const minInstalledVersions = Math.round(Number(merged.minInstalledVersions))
+  merged.minInstalledVersions = Number.isFinite(minInstalledVersions)
+    ? Math.max(2, Math.min(99, minInstalledVersions))
+    : 2
   if (!['installed', 'uninstalled', 'all'].includes(merged.installState)) {
     merged.installState = merged.includeUninstalled ? 'all' : 'installed'
   }
@@ -332,18 +362,92 @@ export const normalizeFilterState = (filters = {}) => {
   return merged
 }
 
-const parseMetric = (value) => {
-  if (typeof value === 'number') return value
-  const normalized = String(value || '')
-    .trim()
-    .toLowerCase()
-    .replace(/,/g, '')
-  const match = normalized.match(/([0-9]+(?:\.[0-9]+)?)\s*([km])?/)
-  if (!match) return 0
-  const amount = Number(match[1])
-  const multiplier =
-    match[2] === 'm' ? 1000000 : match[2] === 'k' ? 1000 : 1
-  return amount * multiplier
+const viewDefaultKey = (mode) => `atlas.defaultFilter.${mode}`
+
+// Defaults are local to this profile and view, separate from the named filters.
+const readStoredViewDefault = (mode, storage) => {
+  try {
+    return JSON.parse((storage ?? globalThis.localStorage)?.getItem(viewDefaultKey(mode))) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+export const loadViewDefault = (mode, storage) => {
+  const { filters, sorting } = readStoredViewDefault(mode, storage)
+  // A previously stored Fork sort is the default until this view is saved in the new format.
+  let legacySort
+  if (!filters && !sorting && (mode === 'local' || mode === 'wishlist')) {
+    try {
+      const preferences = JSON.parse((storage ?? globalThis.localStorage)?.getItem('atlasViewSortPreferences'))
+      legacySort = preferences?.[mode === 'local' ? 'library' : 'wishlist']
+    } catch {
+      // A missing or malformed legacy preference uses the standard defaults.
+    }
+  }
+  // Favorites is a Library shortcut, but its defaults must never show non-favorites.
+  const scope = mode === 'favorites' ? { favoritesOnly: true, excludeFavorites: false } : {}
+  const defaults = normalizeFilterState({ ...defaultFilters, ...legacySort, ...filters, ...sorting, ...scope })
+  if (mode === 'wishlist' && !wishlistSortKeys.has(defaults.sort)) return { ...defaults, sort: 'name', sortDirection: 'asc' }
+  return defaults
+}
+
+const writeViewDefault = (mode, value, storage) => {
+  try {
+    const target = storage ?? globalThis.localStorage
+    if (!target) return false
+    target.setItem(viewDefaultKey(mode), JSON.stringify(value))
+    return true
+  } catch {
+    return false
+  }
+}
+
+const defaultSorting = (mode, filters) => mode === 'catalog'
+  ? { browseSort: filters.browseSort }
+  : { sort: filters.sort, sortDirection: filters.sortDirection }
+
+// Persist only deliberate sort clicks on the default, not preset application,
+// reset, or ordinary edits to the active search.
+export const rememberDefaultSort = (mode, activeSavedFilterId, filters, storage) => {
+  if (activeSavedFilterId) return true
+  const { filters: saved } = readStoredViewDefault(mode, storage)
+  return writeViewDefault(mode, { filters: saved, sorting: defaultSorting(mode, filters) }, storage)
+}
+
+// Saving snapshots the current criteria; clearing leaves the remembered sort.
+export const saveViewDefault = (mode, filters, storage) => filters
+  ? writeViewDefault(mode, { filters: normalizeFilterState(filters) }, storage)
+  : writeViewDefault(mode, { sorting: defaultSorting(mode, loadViewDefault(mode, storage)) }, storage)
+
+// Keep unsaved grid criteria for this window. A null mode suspends recording
+// while a preset, collection or non-grid page owns the filter state.
+export function useViewFilterMemory(mode, filters) {
+  const byView = useRef(new Map())
+  useEffect(() => {
+    if (mode) byView.current.set(mode, filters)
+  }, [mode, filters])
+  return useCallback(view => byView.current.get(view) ?? loadViewDefault(view), [])
+}
+
+// The destination supplies the criteria, but a live search still
+// follows the user from the previous view (#196).
+export const browseEntryFilters = (current = {}, defaults = defaultFilters) =>
+  normalizeFilterState({
+    ...defaults,
+    ...(current?.text ? { text: current.text, type: current.type, searchFields: current.searchFields } : {}),
+  })
+
+// Older presets stored both sort fields without identifying the active view.
+// Use the non-default Library sort as the origin hint for those presets.
+export function sortForSavedBrowseFilter(preset, currentSort) {
+  const filters = normalizeFilterState(preset.filters)
+  const fromLibrary = preset.sortMode === 'local' || (!preset.sortMode
+    && filters.sort !== defaultFilters.sort)
+  if (!fromLibrary) return filters.browseSort
+  const prefix = { name: 'title', creator: 'creator', lastUpdated: 'threadUpdated',
+    likes: 'likes', rating: 'rating', newRelease: 'newRelease' }[filters.sort]
+  return prefix ? prefix + (filters.sortDirection === 'asc' ? 'Asc' : 'Desc') : currentSort
 }
 
 const parseSortableMetric = (value) => {
@@ -666,6 +770,11 @@ const includesTag = (values, value) => {
 const hasAnyTag = (values, excludedValues) =>
   excludedValues.some((value) => includesTag(values, value))
 
+// Titles are often typed the way file and folder names spell them, so an
+// underscore or dash inside a positive term splits it (#192, #226). A leading
+// dash still marks an exclusion. Mirrored in electron/db/catalogIndex.js and
+// electron/db/versions.js; all three must split identically or Browse and
+// Library disagree about the same query.
 const parseTextTerms = (query) => {
   const positive = []
   const negative = []
@@ -674,7 +783,7 @@ const parseTextTerms = (query) => {
     if (token.startsWith('-') && token.length > 1) {
       negative.push(cleanSearchText(token.slice(1)))
     } else {
-      positive.push(cleanSearchText(token))
+      positive.push(...token.split(/[_-]+/).filter(Boolean).map(cleanSearchText))
     }
   }
   return { positive, negative }
@@ -955,13 +1064,14 @@ const getDateFieldValue = (game = {}, field) => {
   return null
 }
 
-const applyDateFilter = (games, activeFilters) => {
+const applyDateFilter = (games, activeFilters, localRow) => {
   const hasNewDateFilter = activeFilters.dateField !== 'none' && activeFilters.dateRange !== 'any'
   if (hasNewDateFilter) {
     const bounds = getDateRangeBounds(activeFilters.dateRange, activeFilters.dateFrom, activeFilters.dateTo)
     if (!bounds) return games
+    const localDate = ['lastInstalled', 'lastPlayed'].includes(activeFilters.dateField)
     return games.filter((game) => {
-      const dateValue = getDateFieldValue(game, activeFilters.dateField)
+      const dateValue = getDateFieldValue(localDate ? localRow(game) : game, activeFilters.dateField)
       if (dateValue === null) return false
       if (bounds.min !== null && dateValue < bounds.min) return false
       if (bounds.max !== null && dateValue > bounds.max) return false
@@ -1001,6 +1111,11 @@ export const filterGamesWithState = (games, filters = {}, options = {}) => {
   const browseMode = options.browseMode === true
   let result = [...(Array.isArray(games) ? games : [])]
 
+  // Wishlist entries keep their own identity, artwork and date added. Only local
+  // criteria should read the linked Library row, when one exists.
+  const localRow = (game) => options.gamesByRecordId?.get(game.localRecordId) ?? game
+  const filterLocal = (matches) => result.filter((game) => matches(localRow(game)))
+
   if (activeFilters.text) {
     const { fields, query, urlSource } = parseSearchQuery(activeFilters.text, resolveSearchFieldIds(activeFilters))
     const terms = parseTextTerms(query)
@@ -1029,11 +1144,19 @@ export const filterGamesWithState = (games, filters = {}, options = {}) => {
   }
 
   if (activeFilters.updateAvailable) {
-    result = result.filter((game) => game.isUpdateAvailable === true)
+    result = filterLocal((game) => game.isUpdateAvailable === true)
   }
 
   if (activeFilters.favoritesOnly) {
-    result = result.filter((game) => game.isFavorite === true || game.is_favorite === 1)
+    result = filterLocal((game) => game.isFavorite === true || game.is_favorite === 1)
+  }
+
+  if (activeFilters.excludeUpdateAvailable) {
+    result = filterLocal((game) => game.isUpdateAvailable !== true)
+  }
+
+  if (activeFilters.excludeFavorites) {
+    result = filterLocal((game) => !(game.isFavorite === true || game.is_favorite === 1))
   }
 
   // Collection membership. The lookup is passed in (options.collectionIdsByRecord,
@@ -1058,7 +1181,7 @@ export const filterGamesWithState = (games, filters = {}, options = {}) => {
   }
 
   if (activeFilters.personalRatingStatus !== 'any') {
-    result = result.filter((game) => {
+    result = filterLocal((game) => {
       const rating = getPersonalRatingOverall(game)
       if (activeFilters.personalRatingStatus === 'unrated') return rating === null
       if (rating === null) return false
@@ -1083,9 +1206,9 @@ export const filterGamesWithState = (games, filters = {}, options = {}) => {
   }
 
   if (activeFilters.installState === 'installed') {
-    result = result.filter((game) => game.hasInstalledVersion !== false)
+    result = filterLocal((game) => game.hasInstalledVersion !== false)
   } else if (activeFilters.installState === 'uninstalled') {
-    result = result.filter((game) => game.hasInstalledVersion === false)
+    result = filterLocal((game) => game.hasInstalledVersion === false)
   }
 
   if (activeFilters.category.length > 0) {
@@ -1109,19 +1232,26 @@ export const filterGamesWithState = (games, filters = {}, options = {}) => {
     result = result.filter((game) => !includesExact(activeFilters.excludedStatuses, game.status))
   }
 
-  if (activeFilters.playstates.length > 0) {
-    result = result.filter((game) => {
-      const ps = game.effectivePlaystate || effectiveTitlePlaystate(game.playstate, game.versions || [])
-      return ps ? activeFilters.playstates.includes(ps) : false
+  const { playstates, excludedPlaystates } = activeFilters
+  if (playstates.length || excludedPlaystates.length) {
+    result = filterLocal((game) => {
+      // Mixed versions have no single title badge, but each state is searchable.
+      const titleState = normalizePlaystate(game.playstate) || normalizePlaystate(game.effectivePlaystate)
+      const states = titleState ? [titleState] : (game.versions || []).map(v => normalizePlaystate(v?.playstate)).filter(Boolean)
+      return (!playstates.length || states.some(state => playstates.includes(state))) &&
+        !states.some(state => includesExact(excludedPlaystates, state))
     })
   }
-  if (activeFilters.excludedPlaystates.length > 0) {
-    result = result.filter((game) => {
-      const ps = game.effectivePlaystate || effectiveTitlePlaystate(game.playstate, game.versions || [])
-      // Match excludedStatuses semantics: only remove games that positively
-      // match an excluded state; unset/derived-null games are kept.
-      return ps ? !includesExact(activeFilters.excludedPlaystates, ps) : true
-    })
+
+  // Any-version semantics both ways (#348): a title matches an include if one of
+  // its versions came from that source, and an exclude drops it if any did.
+  if (activeFilters.versionSources.length > 0) {
+    result = filterLocal((game) =>
+      (game.versions || []).some((version) => activeFilters.versionSources.includes(versionSourceBucket(version.source))))
+  }
+  if (activeFilters.excludedVersionSources.length > 0) {
+    result = filterLocal((game) =>
+      !(game.versions || []).some((version) => activeFilters.excludedVersionSources.includes(versionSourceBucket(version.source))))
   }
 
   if (activeFilters.censored.length > 0) {
@@ -1148,7 +1278,7 @@ export const filterGamesWithState = (games, filters = {}, options = {}) => {
     result = result.filter((game) => !hasAnyTag(getGameTagValues(game), activeFilters.excludedTags))
   }
 
-  result = applyDateFilter(result, activeFilters)
+  result = applyDateFilter(result, activeFilters, localRow)
 
   const sourceFilter = browseMode ? activeFilters.browseSource : activeFilters.source
   if (sourceFilter !== 'all') {
@@ -1168,13 +1298,7 @@ export const filterGamesWithState = (games, filters = {}, options = {}) => {
   }
 
   if (activeFilters.multipleInstalledVersions) {
-    result = result.filter((game) => {
-      const installedCount =
-        game.installedVersionCount ??
-        game.versionCount ??
-        (game.versions || []).filter((version) => version.isInstalled !== false).length
-      return installedCount > 1
-    })
+    result = filterLocal((game) => getInstalledVersionCount(game) >= activeFilters.minInstalledVersions)
   }
 
   result.sort((a, b) => {
@@ -1305,7 +1429,7 @@ export function useFilters(games, includeUninstalledRef, fetchGames, setSelected
   // Initial sort may come from the persisted Library preference; every other
   // filter still starts from the normal defaults.
   const [activeFilters, setActiveFilters] = useState(() => normalizeFilterState({
-    ...defaultFilters,
+    ...loadViewDefault('local'),
     ...(filterOptions?.initialFilters || {}),
   }))
 
@@ -1339,25 +1463,6 @@ export function useFilters(games, includeUninstalledRef, fetchGames, setSelected
     [activeFilters, includeUninstalledRef, fetchGames, setSelectedGame]
   )
 
-  const handleResetFilters = useCallback(() => {
-    const nextFilters = normalizeFilterState(defaultFilters)
-    const nextIncludeUninstalled =
-      nextFilters.includeUninstalled === true ||
-      ['all', 'uninstalled'].includes(nextFilters.installState)
-    const prev = includeUninstalledRef.current
-    includeUninstalledRef.current = nextIncludeUninstalled
-    setActiveFilters(nextFilters)
-    if (prev !== nextIncludeUninstalled) {
-      fetchGames(nextIncludeUninstalled).then(() => {
-        if (!nextIncludeUninstalled) {
-          setSelectedGame((current) =>
-            current?.hasInstalledVersion === false ? null : current
-          )
-        }
-      })
-    }
-  }, [includeUninstalledRef, fetchGames, setSelectedGame])
-
   const collectionIdsByRecord = filterOptions?.collectionIdsByRecord
   const hiddenCollectionIds = filterOptions?.hiddenCollectionIds
   const filteredGames = useMemo(() => {
@@ -1377,7 +1482,6 @@ export function useFilters(games, includeUninstalledRef, fetchGames, setSelected
     activeFilters,
     setActiveFilters,
     handleFilterChange,
-    handleResetFilters,
     filteredGames,
     installedGameCount,
     uninstalledGameCount,

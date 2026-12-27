@@ -5,7 +5,7 @@ import { useToast } from '../components/ui/toast/ToastContext.jsx'
 const PACKAGE_NOT_READY_CODE = 'UPDATE_PACKAGE_NOT_READY'
 const NO_RELEASE_ON_CHANNEL_CODE = 'UPDATE_NO_RELEASE_ON_CHANNEL'
 const AUTO_DISMISS_NOTICE_MS = 15000
-const AUTO_DISMISS_STATUSES = new Set(['available', 'not-available', 'error', 'package_not_ready'])
+const AUTO_DISMISS_STATUSES = new Set(['not-available', 'error', 'package_not_ready'])
 
 export function useAppUpdate(setDbUpdateStatus) {
   const toast = useToast()
@@ -18,6 +18,7 @@ export function useAppUpdate(setDbUpdateStatus) {
     percent: null,
   })
   const [appUpdateActionBusy, setAppUpdateActionBusy] = useState(false)
+  const checkingRef = useRef(false)
 
   // Upstream news is a separate, sticky notice. Its only action opens release
   // notes; it cannot download or switch away from the selected Fork feed.
@@ -146,7 +147,7 @@ export function useAppUpdate(setDbUpdateStatus) {
         setAppUpdateNotice((notice) => {
           logFooterTransition(notice.status, 'not-available', 'update-status')
           return {
-            visible: true,
+            visible: checkingRef.current,
             status: 'not-available',
             version: '',
             text: 'Atlas is up to date.',
@@ -180,7 +181,7 @@ export function useAppUpdate(setDbUpdateStatus) {
             visible: true,
             status: nextStatus,
             code: status.code || '',
-            version: '',
+            version: status.version || '',
             text: sanitizePercentText(status.error || 'Update failed.'),
             percent: null,
           }
@@ -190,7 +191,7 @@ export function useAppUpdate(setDbUpdateStatus) {
     [logFooterTransition, setDbUpdateStatus]
   )
 
-  const reconcileAppUpdateState = useCallback(async (source) => {
+  const reconcileAppUpdateState = useCallback(async () => {
     const status = await window.electronAPI.getAppUpdateState?.()
     if (status?.status && status.status !== 'idle') {
       handleUpdateStatus(status)
@@ -199,46 +200,41 @@ export function useAppUpdate(setDbUpdateStatus) {
     return null
   }, [handleUpdateStatus])
 
+  // A version-button check never downloads or installs. The same path also
+  // handles retry and the Tools menu before the updater has a known release.
+  const checkAppUpdate = useCallback(async () => {
+    if (checkingRef.current || ['downloading', 'installing'].includes(appUpdateNotice.status)) return
+    checkingRef.current = true
+    setAppUpdateNotice((notice) => ({
+      ...notice, visible: true, status: 'checking', code: '', text: 'Checking for updates…', percent: null,
+    }))
+    try {
+      const result = await window.electronAPI.checkAppUpdate()
+      if (!result?.success) {
+        handleUpdateStatus({ status: 'error', code: result?.code, error: result?.error || 'Failed to check for updates.' })
+        return
+      }
+      if (!await reconcileAppUpdateState()) {
+        handleUpdateStatus({ status: 'not-available' })
+      }
+    } catch (error) {
+      handleUpdateStatus({ status: 'error', error: error.message })
+    } finally {
+      checkingRef.current = false
+    }
+  }, [appUpdateNotice.status, handleUpdateStatus, reconcileAppUpdateState])
+
   const handleAppUpdateAction = useCallback(async () => {
-    if (appUpdateActionBusy) return
+    if (appUpdateActionBusy || checkingRef.current) return
     try {
       setAppUpdateActionBusy(true)
-      const latestStatus = await reconcileAppUpdateState('footer-action')
-      const effectiveStatus = latestStatus?.status === 'downloaded'
-        ? 'downloaded'
-        : latestStatus?.status === 'installing'
-          ? 'installing'
-        : appUpdateNotice.status
+      const latestStatus = await reconcileAppUpdateState()
+      const effectiveStatus = latestStatus?.status || appUpdateNotice.status
       if (effectiveStatus === 'installing' || effectiveStatus === 'downloading' || effectiveStatus === 'checking') {
         return
       }
-      if (
-        effectiveStatus === 'error' ||
-        effectiveStatus === 'package_not_ready' ||
-        effectiveStatus === 'not-available'
-      ) {
-        setAppUpdateNotice((notice) => ({
-          ...notice,
-          status: 'checking',
-          code: '',
-          text: 'Checking for updates...',
-          percent: null,
-        }))
-        const result = await window.electronAPI.checkAppUpdate()
-        if (!result?.success) {
-          if (result?.code === PACKAGE_NOT_READY_CODE) {
-            setAppUpdateNotice({
-              visible: true,
-              status: 'package_not_ready',
-              code: result.code,
-              version: '',
-              text: sanitizePercentText(result.error || 'Update package is not ready yet. Please try again in a few minutes.'),
-              percent: null,
-            })
-            return
-          }
-          throw new Error(result?.error || 'Failed to check for updates')
-        }
+      if (!['available', 'downloaded'].includes(effectiveStatus)) {
+        await checkAppUpdate()
         return
       }
 
@@ -268,6 +264,7 @@ export function useAppUpdate(setDbUpdateStatus) {
         }
         setAppUpdateNotice((notice) => ({
           ...notice,
+          visible: true,
           status: 'downloading',
           code: '',
           percent: null,
@@ -275,7 +272,7 @@ export function useAppUpdate(setDbUpdateStatus) {
             ? `Downloading Atlas ${notice.version}...`
             : 'Downloading update...',
         }))
-        await reconcileAppUpdateState('download-complete')
+        await reconcileAppUpdateState()
       }
     } catch (error) {
       console.error('App update action failed:', error)
@@ -290,11 +287,11 @@ export function useAppUpdate(setDbUpdateStatus) {
     } finally {
       setAppUpdateActionBusy(false)
     }
-  }, [appUpdateActionBusy, appUpdateNotice.status, reconcileAppUpdateState])
+  }, [appUpdateActionBusy, appUpdateNotice.status, checkAppUpdate, reconcileAppUpdateState])
 
   return {
     appUpdateNotice,
-    setAppUpdateNotice,
+    checkAppUpdate,
     appUpdateActionBusy,
     handleUpdateStatus,
     handleAppUpdateAction,

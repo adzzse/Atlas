@@ -1,13 +1,12 @@
 'use strict'
 
+const { withTransaction, withWriteLock } = require('./writeLock')
 const dbModule = require('./index')
 const getDb = () => dbModule.db
 const fs = require('fs')
 const fsPromises = require('fs').promises
 const path = require('path')
-const { DEFAULT_LAUNCHABLE_EXTENSIONS, normalizeExtensions,
-        isLaunchableFile, findLaunchablesInFolder,
-        chooseLaunchableForRepair, chooseLaunchableForRepairAsync,
+const { DEFAULT_LAUNCHABLE_EXTENSIONS, chooseLaunchableForRepairAsync,
         getUniqueVersionName } = require('./versions')
 
 function normalizeDoubledApostrophes(value) {
@@ -286,8 +285,7 @@ const repairStaleVersionExecutables = async (
     if (outOfBudget()) summary.timedOut = true;
 
     if (pending.length > 0) {
-      await run("BEGIN IMMEDIATE");
-      try {
+      await withTransaction('repair.executables', run, async () => {
         for (const item of pending) {
           await run(`UPDATE versions SET exec_path = ? WHERE rowid = ?`, [item.nextExecPath, item.rowid]);
           summary.repaired += 1;
@@ -295,11 +293,7 @@ const repairStaleVersionExecutables = async (
             `Repaired stale executable for record ${item.record_id} ${item.version}: ${item.nextExecPath}`,
           );
         }
-        await run("COMMIT");
-      } catch (err) {
-        try { await run("ROLLBACK"); } catch { /* ignore */ }
-        throw err;
-      }
+      }, { immediate: true });
     }
 
     summary.durationMs = Date.now() - startedAt;
@@ -497,7 +491,7 @@ const validateGameMetadataOverrides = ({ dryRun = false, onProgress = null } = {
     }
   };
 
-  return new Promise((resolve, reject) => {
+  return withWriteLock('repair.metadataOverrides', () => new Promise((resolve, reject) => {
     getDb().serialize(async () => {
       const summary = {
         dryRun,
@@ -651,7 +645,7 @@ ${INHERITED_JOINS}
         reject(err);
       }
     });
-  });
+  }));
 };
 
 // Cheap "is there anything to do" probe, so a caller can decide whether to put

@@ -1,15 +1,8 @@
 const fs = require("fs");
+const { withDbTransaction } = require("../db/writeLock");
 const fsPromises = require("fs").promises;
 const path = require("path");
 const os = require("os");
-const {
-  searchAtlas,
-  getSteamIDbyRecord,
-  getBannerUrl,
-  getScreensUrlList,
-  downloadAndConvertBanner,
-  downloadAndConvertScreens,
-} = require("../db/index");
 
 // db/index exports `db` via a getter; reading it live (rather than trusting a
 // reference captured/destructured elsewhere at require time, which is null) is
@@ -206,6 +199,29 @@ function normalizeAssetSourceOrder(raw) {
   return cleaned.length > 0 ? cleaned : DEFAULT_STEAM_ASSET_SOURCE_ORDER;
 }
 
+// GetItems can omit a published logo even when Steam app-info lists its
+// hashed filenames. Take only the filename from the public app-info mirror;
+// the artwork itself always comes from Steam's CDN for the requested app.
+async function fetchAppInfoLogo(steamId) {
+  if (!/^\d+$/.test(String(steamId))) return "";
+  try {
+    const response = await fetch(`https://api.steamcmd.net/v1/info/${steamId}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return "";
+    const info = await response.json();
+    const logo = info.data?.[steamId]?.common?.library_assets_full?.library_logo;
+    for (const file of [logo?.image2x?.english, logo?.image?.english]) {
+      if (typeof file === "string" && /^(?:[a-f0-9]{40}\/)?logo(?:_2x)?\.png$/i.test(file)) {
+        return STORE_ASSET_BASE + `steam/apps/${steamId}/${file}`;
+      }
+    }
+  } catch (err) {
+    console.warn(`Steam app-info logo lookup failed for ${steamId}:`, err.message);
+  }
+  return "";
+}
+
 // Resolves { header, hero, capsule, logo } for an appid by walking
 // sourceOrder (see normalizeAssetSourceOrder) and, for each field still
 // unresolved, trying the next source in the queue. A field is taken from
@@ -266,6 +282,10 @@ async function resolveLibraryAssets(steamId, sourceOrderSetting) {
     }
   }
 
+  if (!resolved.logo && !rateLimited && sourceOrder.includes("getitems")) {
+    const logo = await fetchAppInfoLogo(steamId);
+    if (logo) resolved.logo = logo;
+  }
   const stillMissing = fields.filter((field) => !resolved[field]);
   if (stillMissing.length > 0) {
     console.log(
@@ -474,27 +494,17 @@ async function insertSteamData(db, data) {
 }
 
 async function insertSteamScreens(db, steamId, screens) {
-  return new Promise((resolve, reject) => {
-    db.serialize(() => {
-      db.run("BEGIN TRANSACTION");
-      const stmt = db.prepare(
-        `INSERT OR IGNORE INTO steam_screens (steam_id, screen_url) VALUES (?, ?)`,
-      );
-      // Dedupe within this batch by content hash so the same image at different
-      // ?t= timestamps or CDN hosts is only stored once.
-      const seen = new Set();
-      for (const url of screens) {
-        const key = steamImageContentKey(url);
-        if (key && seen.has(key)) continue;
-        if (key) seen.add(key);
-        stmt.run([steamId, url]);
-      }
-      stmt.finalize();
-      db.run("COMMIT", (err) => {
-        if (err) reject(err);
-        else resolve();
-      });
-    });
+  return withDbTransaction("insertSteamScreens", db, async (run) => {
+    const sql = `INSERT OR IGNORE INTO steam_screens (steam_id, screen_url) VALUES (?, ?)`;
+    // Dedupe within this batch by content hash so the same image at different
+    // ?t= timestamps or CDN hosts is only stored once.
+    const seen = new Set();
+    for (const url of screens) {
+      const key = steamImageContentKey(url);
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      await run(sql, [steamId, url]);
+    }
   });
 }
 
@@ -525,16 +535,11 @@ async function dedupeSteamScreens(db, steamId = null) {
           resolve(0);
           return;
         }
-        db.serialize(() => {
-          db.run("BEGIN TRANSACTION");
-          const stmt = db.prepare(`DELETE FROM steam_screens WHERE rowid = ?`);
-          for (const id of toDelete) stmt.run([id]);
-          stmt.finalize();
-          db.run("COMMIT", (e) => {
-            if (e) console.error("dedupeSteamScreens delete failed:", e.message);
-            else console.log(`Deduped steam_screens: removed ${toDelete.length} duplicate row(s)`);
-            resolve(toDelete.length);
-          });
+        withDbTransaction("dedupeSteamScreens", db, async (run) => {
+          for (const id of toDelete) await run("DELETE FROM steam_screens WHERE rowid = ?", [id]);
+        }).then(() => resolve(toDelete.length), (err) => {
+          console.error("dedupeSteamScreens delete failed:", err.message);
+          resolve(0);
         });
       },
     );
@@ -542,35 +547,25 @@ async function dedupeSteamScreens(db, steamId = null) {
 }
 
 async function insertSteamMovies(db, steamId, movies) {
-  return new Promise((resolve, reject) => {
-    db.serialize(() => {
-      // Defensive: older DBs created before the steam_movies migration shipped
-      // may not have this table. Screenshots are inserted just before movies, so
-      // without this a "no such table" error would silently drop every trailer
-      // while screenshots still landed — exactly the "screens but no trailers"
-      // symptom. CREATE IF NOT EXISTS is a no-op once the migration has run.
-      db.run(`
-        CREATE TABLE IF NOT EXISTS steam_movies (
-          steam_id INTEGER REFERENCES steam_data (steam_id),
-          movie_url TEXT NOT NULL,
-          thumbnail TEXT,
-          name TEXT,
-          UNIQUE (steam_id, movie_url)
-        )
-      `);
-      db.run("BEGIN TRANSACTION");
-      const stmt = db.prepare(
-        `INSERT OR IGNORE INTO steam_movies (steam_id, movie_url, thumbnail, name) VALUES (?, ?, ?, ?)`,
-      );
-      for (const movie of movies) {
-        stmt.run([steamId, movie.url, movie.thumbnail || "", movie.name || ""]);
-      }
-      stmt.finalize();
-      db.run("COMMIT", (err) => {
-        if (err) reject(err);
-        else resolve();
-      });
-    });
+  return withDbTransaction("insertSteamMovies", db, async (run) => {
+    // Defensive: older DBs created before the steam_movies migration shipped
+    // may not have this table. Screenshots are inserted just before movies, so
+    // without this a "no such table" error would silently drop every trailer
+    // while screenshots still landed — exactly the "screens but no trailers"
+    // symptom. CREATE IF NOT EXISTS is a no-op once the migration has run.
+    await run(`
+      CREATE TABLE IF NOT EXISTS steam_movies (
+        steam_id INTEGER REFERENCES steam_data (steam_id),
+        movie_url TEXT NOT NULL,
+        thumbnail TEXT,
+        name TEXT,
+        UNIQUE (steam_id, movie_url)
+      )
+    `);
+    const sql = `INSERT OR IGNORE INTO steam_movies (steam_id, movie_url, thumbnail, name) VALUES (?, ?, ?, ?)`;
+    for (const movie of movies) {
+      await run(sql, [steamId, movie.url, movie.thumbnail || "", movie.name || ""]);
+    }
   });
 }
 

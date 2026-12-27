@@ -674,6 +674,27 @@ function extractChangelog(body) {
  *            loggedIn:boolean|null, threadId:string|null, found:boolean,
  *            title:string, version:string, changelog?:string}}
  */
+// Use the matching closing div so media from replies is not mistaken for title artwork.
+function firstPostBody(source, cfg) {
+  const openMatch = source.match(cfg.bodyPattern);
+  if (!openMatch) return null;
+
+  const bodyStart = openMatch.index + openMatch[0].length;
+  let depth = 1;
+  let bodyEnd = source.length;
+  TAG.lastIndex = bodyStart;
+  let scan;
+  while ((scan = TAG.exec(source)) !== null) {
+    if (scan[2].toLowerCase() !== "div") continue;
+    depth += scan[1] === "/" ? -1 : 1;
+    if (depth === 0) {
+      bodyEnd = scan.index;
+      break;
+    }
+  }
+  return source.slice(bodyStart, bodyEnd);
+}
+
 function parseThreadDownloads(html, site = "f95") {
   const cfg = SITES[site] || SITES.f95;
   const out = {
@@ -714,12 +735,11 @@ function parseThreadDownloads(html, site = "f95") {
     ? source.match(/<article\b[^>]*class="[^"]*\bmessage-body\b[^"]*"[^>]*>([\s\S]*?)<\/article>/i)
     : null;
   const post = article ? article[1] : source;
-  const openMatch = post.match(cfg.bodyPattern);
-  if (!openMatch) return out;
+  // First post body. Everything below lives inside it, so the scan is bounded
+  // to that region by tracking div depth to the matching close tag.
+  const body = firstPostBody(post, cfg);
+  if (body === null) return out;
   out.found = true;
-
-  const bodyStart = openMatch.index + openMatch[0].length;
-  const body = post.slice(bodyStart, findDivEnd(post, bodyStart));
   if (cfg === SITES.f95) out.changelog = extractChangelog(body);
 
   const buckets = {
@@ -976,6 +996,8 @@ function parseThreadDownloads(html, site = "f95") {
 
 module.exports = {
   SITES,
+  firstPostBody,
+  parseAttributes,
   parseThreadDownloads,
   stripTags,
   unwrap,

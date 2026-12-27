@@ -16,6 +16,13 @@ it('gates Fork publishing on the personal repository, checks, and complete asset
   const publish = steps.at(-1).run
   expect(publish).toContain('fork.yml')
   expect(publish).toContain('.exe.blockmap')
+  expect(publish).toContain('-windows-x64.zip')
+  expect(publish).toContain('$zip.sha256')
+  const archive = steps.findIndex((step) => step.run?.includes('CreateFromDirectory'))
+  expect(archive).toBeGreaterThan(steps.findIndex((step) => step.run === 'npm run publish'))
+  expect(archive).toBeLessThan(steps.length - 1)
+  expect(steps[archive].run).toContain('gh release upload')
+  expect(steps[archive].run).toContain('Get-FileHash')
   expect(publish.indexOf('Missing or incomplete')).toBeLessThan(publish.indexOf('gh release edit'))
   expect(publish).toContain('--draft=false --prerelease --latest=false')
 })

@@ -226,7 +226,7 @@ test('saving the tray setting updates the live controller after persisting confi
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
     module, console, require: (name) => name === 'electron'
       ? { ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }, BrowserWindow: { getAllWindows: () => [] } }
-      : name === 'fs' ? { writeFileSync: write } : require_(name),
+      : name === '../config/writeConfigAtomic' ? { writeConfigAtomic: write } : require_(name),
   })
   const ctx = {
     appConfig: { Interface: { minimizeToTray: false } }, configPath: '/test/config.ini',

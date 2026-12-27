@@ -29,7 +29,7 @@ function loadLauncher({ platform = 'win32', spawnError, shellError = '', emulato
     Date, setTimeout, clearTimeout,
     require(request) {
       if (request === 'path') return path
-      if (request === 'events') return { once: require('events').once }
+      if (request === 'node:events') return { once: require('events').once }
       if (request === 'fs') return { existsSync: () => true }
       if (request === 'child_process') return { spawn }
       if (request === 'electron') return {
@@ -37,11 +37,16 @@ function loadLauncher({ platform = 'win32', spawnError, shellError = '', emulato
         BrowserWindow: { getAllWindows: () => [{
           isDestroyed: () => false, webContents: { send: (...args) => events.push(args) },
         }] },
-        shell: { openPath },
+        shell: { openPath }, app: { getPath: () => '/atlas/data' },
       }
       if (request === '../db/games') return { recordGameLaunchStarted: vi.fn(async () => {}), recordGamePlaytime }
       if (request === '../db/settings') return { getEmulatorForFile: async () => emulator }
+      if (request === '../linuxLaunchProfiles') return {
+        readProfile: () => ({ runner: 'default' }), readDefaults: () => ({}),
+        resolveProfile: () => ({}), planProfileLaunch: () => null,
+      }
       if (request === '../launchEnv') return {
+        resolveTitleLaunch: () => null, WINDOWS_ONLY_EXTENSIONS: new Set(['exe']),
         sanitizeChildEnv: env => env,
         resolveLinuxLaunch: () => ({ command: execPath, args: [] }),
         resolveEmulatorLaunch: () => ({ command: 'wrapper', args: [execPath] }),
@@ -72,7 +77,7 @@ function loadPlayButton(launchGame) {
   const launch = vm.runInNewContext(`(${pageSource.slice(start, end).replace('const launchSelectedGame = ', '')})`, {
     isPlayableVersion: () => true, launchState: 'idle', LAUNCH_STATE: { IDLE: 'idle', LAUNCHING: 'launching', RUNNING: 'running' },
     closedDuringLaunchRef: { current: false }, isRunningRef,
-    setLaunchState, setLaunchError, console: { error: vi.fn() },
+    setLaunchState, setLaunchError, gogId: null, console: { error: vi.fn() },
     window: { electronAPI: { launchGame } }, game: { record_id: 37 }, actionVersion: { version: 'v1' },
   })
   return { launch, setLaunchState, setLaunchError, isRunningRef }

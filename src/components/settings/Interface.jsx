@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect } from 'react'
+import { releaseUrlFor } from '../../utils/releaseUrl.js'
 import { formatPercent, sanitizePercentText } from '../../utils/formatPercent.js'
 import {
   DEFAULT_SEARCH_FIELD_IDS, SEARCH_FIELDS, SEARCH_FIELD_GROUPS,
@@ -22,7 +23,13 @@ const Interface = () => {
   const [showDebugConsole, setShowDebugConsole] = useState(false);
   const [checkForAppUpdatesOnStartup, setCheckForAppUpdatesOnStartup] =
     useState(true);
+  // Governs the "What's New" modal only. Independent of the update CHECK above:
+  // one decides whether Atlas looks for a new version, this decides whether it
+  // tells you what changed once you are running it.
+  const [showReleaseNotesOnStartup, setShowReleaseNotesOnStartup] =
+    useState(true);
   const [updateStatus, setUpdateStatus] = useState("idle");
+  const [manualUpdate, setManualUpdate] = useState(false);
   const [updateVersion, setUpdateVersion] = useState("");
   const [updatePercent, setUpdatePercent] = useState(0);
   const [updateError, setUpdateError] = useState("");
@@ -47,6 +54,7 @@ const Interface = () => {
         ? "package_not_ready"
         : status.status,
     );
+    setManualUpdate(status.code === "UPDATE_WINDOWS_BRIDGE_REQUIRED" && Boolean(status.version));
     if (status.version) setUpdateVersion(status.version);
     if (typeof status.percent === "number") {
       setUpdatePercent(status.percent);
@@ -72,6 +80,9 @@ const Interface = () => {
       setShowDebugConsole(interfaceSettings.showDebugConsole || false);
       setCheckForAppUpdatesOnStartup(
         interfaceSettings.checkForAppUpdatesOnStartup ?? true,
+      );
+      setShowReleaseNotesOnStartup(
+        interfaceSettings.showReleaseNotesOnStartup ?? true,
       );
       if (["stable", "nightly", "fork"].includes(interfaceSettings.appUpdateBranch)) {
         setAppUpdateBranch(interfaceSettings.appUpdateBranch);
@@ -235,6 +246,12 @@ const Interface = () => {
     saveSettings({ checkForAppUpdatesOnStartup: newVal });
   };
 
+  const handleReleaseNotesOnStartupChange = () => {
+    const newVal = !showReleaseNotesOnStartup;
+    setShowReleaseNotesOnStartup(newVal);
+    saveSettings({ showReleaseNotesOnStartup: newVal });
+  };
+
   // Selecting an official binary is an explicit opt-out of personal features.
   // Wait for persistence so a rejected/busy switch cannot mislabel the feed.
   const handleAppUpdateBranchChange = async (e) => {
@@ -247,6 +264,7 @@ const Interface = () => {
       const result = await window.electronAPI.saveSettings({ Interface: { appUpdateBranch: nextBranch } });
       if (!result?.success) throw new Error(result?.error || "Unable to change update branch");
       setAppUpdateBranch(nextBranch);
+      setManualUpdate(false);
       setUpdateStatus("idle");
       setUpdateError("");
       setUpdateVersion("");
@@ -514,6 +532,22 @@ const Interface = () => {
       </p>
       <div className="border-t border-text opacity-25 my-2"></div>
 
+      <div className="flex items-center mb-2">
+        <label className="flex-1">Show release notes after an update</label>
+        <input
+          type="checkbox"
+          className="mr-5"
+          checked={showReleaseNotesOnStartup}
+          onChange={handleReleaseNotesOnStartupChange}
+        />
+      </div>
+      <p className="text-xs opacity-50 mb-2">
+        Shown once per version, and only when that release has notes written for
+        it. Past notes stay available under About. Releases flagged as important
+        are shown even with this off.
+      </p>
+      <div className="border-t border-text opacity-25 my-2"></div>
+
       <div className="mb-2">
         <div className="font-semibold mb-2">App Updates</div>
         {runningBuild && <p className="text-xs opacity-70 mb-2">
@@ -543,12 +577,15 @@ const Interface = () => {
             Check for updates
           </button>
           <button
-            onClick={handleDownloadAndInstallAppUpdate}
-            disabled={!["available", "downloaded"].includes(updateStatus)}
+            onClick={manualUpdate
+              ? () => window.electronAPI.openExternalUrl?.(releaseUrlFor(updateVersion))
+              : handleDownloadAndInstallAppUpdate}
+            disabled={!manualUpdate && !["available", "downloaded"].includes(updateStatus)}
             className="bg-accent px-4 py-2 rounded hover:bg-accentHover disabled:opacity-50"
           >
-            {updateStatus === "installing"
-              ? "Installing update..."
+            {manualUpdate ? "Open Windows ZIP release"
+              : updateStatus === "installing"
+                ? "Installing update..."
               : updateStatus === "downloading"
                 ? "Downloading..."
                 : updateStatus === "downloaded"

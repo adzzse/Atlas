@@ -1,18 +1,21 @@
 'use strict'
 
-const { ipcMain, BrowserWindow, shell } = require('electron')
+const { writeConfigAtomic } = require('../config/writeConfigAtomic')
+const { app, ipcMain, BrowserWindow, shell } = require('electron')
 const { BROWSE_MODE_ENABLED } = require('../features')
 const path = require('path')
 const fs = require('fs')
 const cp = require('child_process')
-const { once } = require('events')
+const { once } = require('node:events')
 const { recordGameLaunchStarted, recordGamePlaytime, getLibraryStats } = require('../db/games')
 // Required directly rather than pulled from the ctx bundle: that bundle
 // re-exports a curated list, so adding exports to db/games.js alone left these
 // undefined and set-tag-override failed with "getTagState is not a function"
 // AFTER already writing the override.
 const { getTagState, clearTagOverride, getKnownTags, bulkEditTags } = require('../db/tagOverrides')
-const { sanitizeChildEnv, resolveLinuxLaunch, resolveEmulatorLaunch } = require('../launchEnv')
+const { sanitizeChildEnv, resolveLinuxLaunch, resolveEmulatorLaunch, resolveTitleLaunch, WINDOWS_ONLY_EXTENSIONS } = require('../launchEnv')
+const { readProfile, saveProfile, planProfileLaunch, readDefaults, saveDefaults, scanRunnerVersions, resolveProfile } = require('../linuxLaunchProfiles')
+const linuxProfileRoot = () => path.join(path.dirname(app.getPath('userData')), 'linux-launch')
 const { getEmulatorForFile } = require('../db/settings')
 const { getSteamIDbyRecord } = require('../db/steam')
 const { getGogIDbyRecord, addGogMapping } = require('../db/gog')
@@ -23,7 +26,9 @@ const { calculatePathSize } = require('../pathSize')
 const { runDatabaseAudit, getInvalidMappingCount } = require('../db/audit')
 const { getCatalogIndexStatus, rebuildCatalogIndex, isRebuildInFlight, advanceWatermark, LAST_TRACKED_ATLAS_ID_KEY } = require('../db/catalogIndex')
 const { runClientAudit, repairClientAuditSection } = require('../db/clientAudit')
+const { withWishlistArtwork } = require('../db/f95ArtworkRepair')
 const { auditSeasonMerges, applySeasonMerge, applyAllSeasonMerges } = require('../db/seasonMerge')
+const { broadcastCollectionsChanged } = require('./collections')
 // Required directly for the same curated-ctx reason as tagOverrides above.
 const { addBlacklistEntry, removeBlacklistEntry, getBlacklistEntries } = require('../db/blacklist')
 const {
@@ -62,6 +67,18 @@ function emitGameUpdated(recordId) {
   BrowserWindow.getAllWindows().forEach((win) => {
     if (!win.isDestroyed()) win.webContents.send('game-updated', recordId)
   })
+}
+
+// Merges run in Settings, but the Library window caches both the games and
+// their memberships. Refresh once per batch after the transactions commit.
+function broadcastSeasonMerges(results) {
+  const merged = results.filter(result => result.merged)
+  if (!merged.length) return
+  for (const result of merged) {
+    for (const recordId of result.mergedRecordIds) broadcastGameDeleted(recordId)
+    emitGameUpdated(result.survivorRecordId)
+  }
+  broadcastCollectionsChanged()
 }
 
 // ── Running-game tracking ──────────────────────────────────────────────────
@@ -169,37 +186,38 @@ const isSteamInstallPath = (value) =>
  * no-op; under AppImage it removes the AppDir paths AppRun injected, which would
  * otherwise hand the game Electron's bundled libraries.
  */
-async function spawnTrackedGame(command, args, { recordId, version, cwd, shell = false }) {
+async function spawnTrackedGame(command, args, { recordId, version, cwd, shell = false, env = {}, confirmSpawn = true }) {
   const session = await startPlaySession(recordId, version, true)
+  let child
   try {
-    const child = cp.spawn(command, args, {
+    child = cp.spawn(command, args, {
       cwd,
       detached: true,
       stdio: 'ignore',
       shell,
-      env: sanitizeChildEnv(process.env),
+      env: { ...sanitizeChildEnv(process.env), ...env },
     })
-    trackChildPlaySession(child, session, recordId)
-    // spawn reports failures asynchronously. Await its outcome so launch-game
-    // cannot report success before Windows rejects an elevation-required EXE.
-    await once(child, 'spawn')
-    child.unref()
-    return child
   } catch (err) {
     // Also covers synchronous spawn errors; release is safe if the child's
     // error listener already released the session.
     session?.release?.()
     throw err
   }
+  trackChildPlaySession(child, session, recordId)
+  // A bad runner interpreter or working directory can fail asynchronously.
+  // Report that failure to the preview instead of treating spawn() as success.
+  if (confirmSpawn) await once(child, 'spawn')
+  child.unref()
+  return child
 }
 
-async function launchGame({ execPath, gamePath, extension, recordId, version, source, sourceAppId }) {
+async function launchGame({ execPath, gamePath, extension, recordId, version, source, sourceAppId, launcher, parameters }) {
   const hasExecutable = !!execPath && fs.existsSync(execPath)
   // Source-aware Steam launch: a version tagged source='steam' (or one sitting
   // in a steamapps/common path) launches via the Steam client. Prefer the
   // version's own appid so the right title launches even when the record holds
   // multiple sources.
-  if (!hasExecutable && recordId && (source === 'steam' || isSteamInstallPath(gamePath))) {
+  if (!hasExecutable && recordId && (source === 'steam' || (!source && isSteamInstallPath(gamePath)))) {
     const steamId = String(sourceAppId || '').trim() || await getSteamIDbyRecord(recordId)
     if (steamId) {
       await startPlaySession(recordId, version, false)
@@ -207,10 +225,11 @@ async function launchGame({ execPath, gamePath, extension, recordId, version, so
       return
     }
   }
-  // GOG launch: when there's no local executable, hand off to GOG Galaxy via its
-  // protocol handler so installed GOG games launch the same way Steam ones do.
-  if (!hasExecutable && recordId) {
-    const gogId = await getGogIDbyRecord(recordId)
+  // A title mapping can belong to a sibling. Only fall back to Galaxy for
+  // GOG installs, including old scanner labels with no executable configured.
+  const legacyGog = !source && !execPath && /^GOG(?: \(\d+\))?$/i.test(version)
+  if (!hasExecutable && recordId && (source === 'gog' || legacyGog)) {
+    const gogId = (source === 'gog' && sourceAppId) || await getGogIDbyRecord(recordId)
     if (gogId) {
       await startPlaySession(recordId, version, false)
       shell.openExternal(`goggalaxy://openGameView/${gogId}`)
@@ -220,10 +239,36 @@ async function launchGame({ execPath, gamePath, extension, recordId, version, so
   if (!hasExecutable) {
     throw new Error(`Executable not found: ${execPath}`)
   }
+  if (process.platform === 'win32' && extension === 'exe') {
+    const plan = resolveTitleLaunch({ execPath, launcher, parameters })
+    if (plan?.error) throw new Error(plan.error)
+    if (plan) {
+      await spawnTrackedGame(plan.command, plan.args, {
+        recordId, version, cwd: path.dirname(execPath), confirmSpawn: true,
+      })
+      return
+    }
+  }
+  let emulator
+  if (process.platform === 'linux' && recordId && source !== 'steam' && !isSteamInstallPath(gamePath)) {
+    const root = linuxProfileRoot()
+    const profile = readProfile(root, recordId)
+    const defaults = readDefaults(root)
+    // Existing file-specific emulator mappings still beat a global default.
+    if (profile.runner === 'default') emulator = await getEmulatorForFile({ fileName: path.basename(execPath), extension })
+    const effective = resolveProfile(profile, defaults, { windowsGame: WINDOWS_ONLY_EXTENSIONS.has(String(extension || '').replace(/^\./, '').toLowerCase()), hasEmulator: Boolean(emulator) })
+    const plan = planProfileLaunch({ profile: effective, root, recordId, execPath, defaults })
+    if (plan) {
+      await spawnTrackedGame(plan.command, plan.args, {
+        recordId, version, cwd: plan.cwd, env: plan.env, confirmSpawn: true,
+      })
+      return plan.warning
+    }
+  }
   // File name first, extension second. A launcher configured for "game.sh"
   // is a deliberate exception to whatever ".sh" does, so the general rule
   // winning would leave no way to express it.
-  const emulator = await getEmulatorForFile({
+  if (emulator === undefined) emulator = await getEmulatorForFile({
     fileName: path.basename(execPath),
     extension,
   })
@@ -299,25 +344,41 @@ async function launchGame({ execPath, gamePath, extension, recordId, version, so
   }
 }
 
+async function launchTrustedVersion(data, getTrustedVersion, launch = launchGame) {
+  const selectedVersion = await getTrustedVersion(data?.recordId, data?.version, data?.versionId)
+  const execPath = selectedVersion.exec_path || ''
+  const warning = await launch({
+    execPath,
+    gamePath: selectedVersion.game_path || '',
+    extension: execPath.includes('.') ? execPath.split('.').pop().toLowerCase() : '',
+    recordId: data.recordId,
+    version: selectedVersion.version,
+    source: selectedVersion.source || null,
+    launcher: selectedVersion.launch_program,
+    parameters: selectedVersion.launch_arguments,
+    sourceAppId: selectedVersion.source_app_id || null,
+  })
+  return warning ? { success: true, warning } : { success: true }
+}
+
 function registerGamesHandlers(ctx) {
   const {
     getAssetBasePath, getMediaStorageMode, appConfig, configPath,
     gameDetailsRecordMap,
     getMetadataSourceOrder,
     // db functions
-    addGame, getGame, getGames, getCatalogGames, getGameRecordIds, removeGame, updateGame,
+    addGame, getGame, getGames, getCatalogGames, getGameRecordIds, updateGame,
     addWishlistEntry, removeWishlistEntry, toggleWishlistEntry, isWishlistEntry,
     getWishlistEntries, getWishlistEntryIdentities,
-    upsertVersion, updateVersion, deleteGameCompletely, getUniqueFilterOptions,
+    updateVersion, deleteGameCompletely, getUniqueFilterOptions,
     updateFolderSize, countVersions, deleteVersion, getVersionForRecord,
-    getVersionPathsForRecord, getInstalledVersionsForRecord,
-    recordGameLaunchStarted, recordGamePlaytime, setGameFavorite, setGamePlaystate, setVersionPlaystate, setGamePersonalRatings, setSelectedGameVersion, getEmulatorByExtension,
+    getInstalledVersionsForRecord,
+    setGameFavorite, setGamePlaystate, setVersionPlaystate, setGamePersonalRatings, setSelectedGameVersion,
     getManualMappings, setManualMappings, addSteamMapping,
     getGameOverrides, clearGameOverrides, validateGameMetadataOverrides,
     takeStartupRepairSummary,
     // helpers
-    deleteTitleRecord, isAllowedDeletionPath, getTrustedVersion, openGameFolderForVersion,
-    removeEmptyParentDirectories, normalizeForPathCompare,
+    deleteTitleRecord, getTrustedVersion, openGameFolderForVersion,
     // windows
     createGameDetailsWindow,
   } = ctx
@@ -400,8 +461,8 @@ function registerGamesHandlers(ctx) {
     return result
   })
 
-  ipcMain.handle('delete-title', async (_, { recordId, deleteFiles = false }) => {
-    return await deleteTitleRecord(recordId, { deleteFiles })
+  ipcMain.handle('delete-title', async (_, { recordId, deleteFiles = false, deleteArtworkFolder = false }) => {
+    return await deleteTitleRecord(recordId, { deleteFiles, deleteArtworkFolder: deleteArtworkFolder === true })
   })
 
   ipcMain.handle('set-game-favorite', async (_, { recordId, isFavorite } = {}) => {
@@ -556,7 +617,8 @@ function registerGamesHandlers(ctx) {
   })
 
   ipcMain.handle('wishlist-list', async () => {
-    return await withMedia(await getWishlistEntries())
+    const entries = await withMedia(await getWishlistEntries())
+    return await withWishlistArtwork(require('../db/index').db, getAssetBasePath(), entries)
   })
 
   ipcMain.handle('wishlist-identities', async () => {
@@ -643,10 +705,6 @@ function registerGamesHandlers(ctx) {
     return { success: true }
   })
 
-  ipcMain.handle('remove-game', async (event, record_id) => {
-    return await removeGame(record_id, getAssetBasePath(), process.defaultApp)
-  })
-
   ipcMain.handle('get-unique-filter-options', async () => {
     return await getUniqueFilterOptions()
   })
@@ -711,10 +769,9 @@ function registerGamesHandlers(ctx) {
   })
 
   ipcMain.handle('set-default-game-folder', async (event, newPath) => {
-    const ini = require('ini')
     const currentConfig = ctx.appConfig || appConfig || {}
     const newConfig = { ...currentConfig, Library: { ...currentConfig.Library, gameFolder: newPath } }
-    fs.writeFileSync(configPath, ini.stringify(newConfig))
+    writeConfigAtomic(configPath, newConfig)
     ctx.appConfig = newConfig
     return { success: true }
   })
@@ -794,22 +851,35 @@ function registerGamesHandlers(ctx) {
     }
   })
 
+  // Global Linux launch defaults and the installed versions under chosen roots.
+  ipcMain.handle('get-linux-launch-defaults', (_event, roots) => {
+    if (process.platform !== 'linux') throw new Error('Linux launch defaults are only available on Linux.')
+    const defaults = readDefaults(linuxProfileRoot())
+    return { defaults, versions: scanRunnerVersions(roots ?? defaults) }
+  })
+
+  // Save the settings and rescan folders; never execute discovered tools.
+  ipcMain.handle('save-linux-launch-defaults', (_event, input) => {
+    if (process.platform !== 'linux') throw new Error('Linux launch defaults are only available on Linux.')
+    const defaults = saveDefaults(linuxProfileRoot(), input)
+    return { defaults, versions: scanRunnerVersions(defaults) }
+  })
+
+  // Load saved overrides without resolving tools or touching a prefix.
+  ipcMain.handle('get-linux-launch-profile', (_event, recordId) => {
+    if (process.platform !== 'linux') throw new Error('Linux launch profiles are only available on Linux.')
+    return readProfile(linuxProfileRoot(), recordId)
+  })
+
+  // Saving is separate from launch so editing options cannot start a runner.
+  ipcMain.handle('save-linux-launch-profile', (_event, recordId, profile) => {
+    if (process.platform !== 'linux') throw new Error('Linux launch profiles are only available on Linux.')
+    return saveProfile(linuxProfileRoot(), recordId, profile)
+  })
+
   ipcMain.handle('launch-game', async (event, data) => {
     try {
-      const selectedVersion = await getTrustedVersion(data?.recordId, data?.version, data?.versionId)
-      const execPath = selectedVersion.exec_path || ''
-      const gamePath = selectedVersion.game_path || ''
-      const extension = execPath.includes('.')
-        ? execPath.split('.').pop().toLowerCase()
-        : ''
-      await launchGame({
-        execPath, gamePath, extension,
-        recordId: data.recordId,
-        version: selectedVersion.version,
-        source: selectedVersion.source || null,
-        sourceAppId: selectedVersion.source_app_id || null,
-      })
-      return { success: true }
+      return await launchTrustedVersion(data, getTrustedVersion)
     } catch (err) {
       console.error('Error launching game:', err)
       return { success: false, error: err.message }
@@ -857,10 +927,8 @@ function registerGamesHandlers(ctx) {
     return { success: true }
   })
 
-  ipcMain.handle('open-directory', async (event, dirPath) => {
-    await shell.openPath(dirPath)
-    return { success: true }
-  })
+  // Import rows can supply a file. Reveal it without launching its default application.
+  ipcMain.handle('open-directory', (event, dirPath) => require('../utils/localMedia').openDirectory(shell, dirPath))
 
   // ── Browse catalog index ──────────────────────────────────────────────────
   // Browse filters and sorts against catalog_index rather than the four-branch
@@ -958,7 +1026,9 @@ function registerGamesHandlers(ctx) {
       const atlasId = data?.atlasId
       const survivorRecordId = data?.survivorRecordId ?? null
       if (atlasId == null) throw new Error('atlasId is required')
-      return { success: true, ...(await applySeasonMerge(atlasId, survivorRecordId)) }
+      const result = await applySeasonMerge(atlasId, survivorRecordId)
+      broadcastSeasonMerges([result])
+      return { success: true, ...result }
     } catch (err) {
       console.error('apply-season-merge error:', err)
       return { success: false, error: err.message }
@@ -967,7 +1037,9 @@ function registerGamesHandlers(ctx) {
 
   ipcMain.handle('apply-all-season-merges', async () => {
     try {
-      return { success: true, ...(await applyAllSeasonMerges()) }
+      const batch = await applyAllSeasonMerges()
+      broadcastSeasonMerges(batch.results)
+      return { success: true, ...batch }
     } catch (err) {
       console.error('apply-all-season-merges error:', err)
       return { success: false, error: err.message, results: [], total: 0 }
@@ -999,8 +1071,12 @@ function registerGamesHandlers(ctx) {
       // manually — the blob is the record of what the user typed, but Steam
       // data joins through steam_mappings elsewhere.
       const steamId = Number.parseInt(saved.steam_appid ?? saved.steam_id, 10)
+      let mappedSteamId = null
       if (Number.isInteger(steamId) && steamId > 0 && typeof addSteamMapping === 'function') {
-        try { await addSteamMapping(recordId, steamId) } catch (e) { console.warn('addSteamMapping (manual) failed:', e.message) }
+        try {
+          await addSteamMapping(recordId, steamId)
+          mappedSteamId = steamId
+        } catch (e) { console.warn('addSteamMapping (manual) failed:', e.message) }
       }
       // GOG: same pattern — persist the mapping so art/metadata joins through
       // gog_mappings, then fetch metadata so the details page fills in the box
@@ -1010,6 +1086,10 @@ function registerGamesHandlers(ctx) {
         try { await addGogMapping(recordId, gogId) } catch (e) { console.warn('addGogMapping (manual) failed:', e.message) }
         try { await fetchAndStoreGogData(null, gogId) } catch (e) { console.warn('fetchAndStoreGogData (manual) failed:', e.message) }
       }
+      // A new id brings new remote art; fetch what is not stored yet (#84).
+      // Read from ctx at call time: importer.js publishes it after this
+      // handler group is registered.
+      ctx.startBackgroundMediaFill?.(recordId, 'set-manual-mappings', mappedSteamId)
       return { success: true, mappings: saved }
     } catch (err) {
       console.error('set-manual-mappings error:', err)
@@ -1081,4 +1161,4 @@ function registerGamesHandlers(ctx) {
   })
 }
 
-module.exports = { registerGamesHandlers, launchGame, broadcastGameDeleted }
+module.exports = { registerGamesHandlers, launchGame, launchTrustedVersion, broadcastGameDeleted }

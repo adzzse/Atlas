@@ -62,6 +62,23 @@ function stripExtension(fileName) {
     .replace(/\.tar$/i, "");
 }
 
+// Normalize before splitting on hyphens. Only accept zero-major triples at
+// a release boundary so dates and sequel numbers stay part of the title.
+function normalizeUploadName(name) {
+  return name
+    .replace(/(^|[-_ ])v\d+-(?=0\.\d+)/i, " ")
+    .replace(/(?:^|[-_ ])(v?0)-(\d+)-(\d+)(?=$|[-_ ](?:public|pc|win(?:dows)?|linux|mac|android|demo|patreon)\b)/i, " $1.$2.$3");
+}
+
+// A compact v0331 is ambiguous. Borrow the catalog spelling only if its
+// explicit dotted version accounts for every digit, including leading zeros.
+function compactVersionMatch(name, catalog) {
+  const compact = name.match(/(?:^|[-_ ])v(0\d{2,})(?=$|[-_ ])/i);
+  if (!compact) return null;
+  const dotted = catalog.match(/\bv?(0\.\d+(?:\.\d+)*)$/i);
+  return dotted && dotted[1].replace(/\./g, "") === compact[1] ? catalog : "v" + compact[1];
+}
+
 /** Separators to spaces, so token matching does not depend on punctuation. */
 function tokenize(text) {
   return String(text || "").replace(/[_\-+()[\]]+/g, " ").replace(/\s+/g, " ").trim();
@@ -73,7 +90,7 @@ function tokenize(text) {
  * @returns {{version:string, confidence:'high'|'medium'|'low', source:string}}
  */
 function versionFromFileName(fileName) {
-  const base = tokenize(stripExtension(fileName));
+  const base = tokenize(normalizeUploadName(stripExtension(fileName)));
   if (!base) return { version: "", confidence: "low", source: "none" };
 
   for (let index = 0; index < VERSION_PATTERNS.length; index += 1) {
@@ -99,7 +116,7 @@ function versionFromFileName(fileName) {
  * Used only to show the user what the archive appears to contain.
  */
 function titleFromFileName(fileName) {
-  let base = tokenize(stripExtension(fileName));
+  let base = tokenize(normalizeUploadName(stripExtension(fileName)));
   for (const pattern of VERSION_PATTERNS) base = base.replace(pattern, " ");
   const kept = base
     .split(" ")
@@ -146,6 +163,7 @@ function suggestVersion(fileName, referenceVersion = "", { selectedBuild = false
   // version tokens only when both are strong enough to identify a release.
   const buildVersion = selectedBuild ? versionFromFileName(reference) : null;
   let agree = loose(guess.version) === loose(reference) ||
+    compactVersionMatch(guess.version, reference) === reference ||
     (guess.confidence === "high" && buildVersion?.confidence === "high" &&
       loose(guess.version) === loose(buildVersion.version));
   if (agree && selectedBuild) {
@@ -170,6 +188,8 @@ function suggestVersion(fileName, referenceVersion = "", { selectedBuild = false
 }
 
 module.exports = {
+  normalizeUploadName,
+  compactVersionMatch,
   versionFromFileName,
   titleFromFileName,
   suggestVersion,

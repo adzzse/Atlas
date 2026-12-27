@@ -1,14 +1,14 @@
 'use strict'
 
-const path = require('path')
-const fs = require('fs')
-const fsPromises = fs.promises
 const dbModule = require('./index')
 const getDb = () => dbModule.db
 const { toLocalAssetPath, getAssetBasePath, normalizeMediaStorageMode,
         buildBannerJoinClauses, buildBannerSelectFields } = require('./helpers')
 const { mapVersionRow, getVersionPathsForRecord } = require('./versions')
-const { deleteBanner, deletePreviews, deleteMediaAssets } = require('./media')
+const path = require('node:path')
+const fsPromises = require('node:fs/promises')
+const { collectGameMedia, cleanupGameMedia, cleanupGameArtworkFolder } = require('./media')
+const { withTransaction, withWriteLock } = require('./writeLock')
 const { normalizePlaystate } = require('./playstates')
 const { OVERRIDE_FIELDS, OVERRIDE_COLUMNS, extractOverridePatch,
         inheritedSelect, INHERITED_JOINS, sameValue,
@@ -39,47 +39,17 @@ const parseTagList = (value) => {
 }
 
 const replaceGameTags = (recordId, tags) => {
-  const db = getDb()
   const uniqueTags = Array.from(new Set(parseTagList(tags)))
-  return new Promise((resolve, reject) => {
-    db.serialize(() => {
-      db.run("BEGIN TRANSACTION")
-      db.run("DELETE FROM tag_mappings WHERE record_id = ?", [recordId], (deleteErr) => {
-        if (deleteErr) {
-          db.run("ROLLBACK", () => reject(deleteErr))
-          return
-        }
-        const insertNext = (index) => {
-          if (index >= uniqueTags.length) {
-            db.run("COMMIT", (commitErr) => {
-              if (commitErr) reject(commitErr)
-              else resolve()
-            })
-            return
-          }
-          const tag = uniqueTags[index]
-          db.run("INSERT OR IGNORE INTO tags (tag) VALUES (?)", [tag], (tagErr) => {
-            if (tagErr) {
-              db.run("ROLLBACK", () => reject(tagErr))
-              return
-            }
-            db.run(
-              `INSERT OR IGNORE INTO tag_mappings (record_id, tag_id)
-               SELECT ?, tag_id FROM tags WHERE tag = ?`,
-              [recordId, tag],
-              (mappingErr) => {
-                if (mappingErr) {
-                  db.run("ROLLBACK", () => reject(mappingErr))
-                  return
-                }
-                insertNext(index + 1)
-              },
-            )
-          })
-        }
-        insertNext(0)
-      })
-    })
+  return withTransaction('games.tags', dbRun, async () => {
+    await dbRun("DELETE FROM tag_mappings WHERE record_id = ?", [recordId])
+    for (const tag of uniqueTags) {
+      await dbRun("INSERT OR IGNORE INTO tags (tag) VALUES (?)", [tag])
+      await dbRun(
+        `INSERT OR IGNORE INTO tag_mappings (record_id, tag_id)
+         SELECT ?, tag_id FROM tags WHERE tag = ?`,
+        [recordId, tag],
+      )
+    }
   })
 }
 
@@ -112,13 +82,18 @@ const addGame = (game) => {
           ? Number(game.date_added || game.dateAdded)
           : Math.floor(Date.now() / 1000);
         getDb().run(
-          `INSERT INTO games (title, creator, engine, last_played_r, total_playtime, date_added)
-           VALUES (?, ?, ?, 0, 0, ?)`,
+          `INSERT INTO games (record_id, title, creator, engine, last_played_r, total_playtime, date_added)
+           SELECT last_id + 1, ?, ?, ?, 0, 0, ?
+           FROM game_record_id_highwater WHERE singleton = 1 AND last_id < 9007199254740991`,
           [title, creator, engine, dateAdded],
           function (err) {
             if (err) {
               console.error("Error inserting game:", err);
               reject(err);
+              return;
+            }
+            if (!this.changes) {
+              reject(new Error("Could not allocate a new game record ID"));
               return;
             }
             // Return the new record_id
@@ -254,6 +229,16 @@ const updateGame = async (game, { recordBaseEdits = false } = {}) => {
     // Notes are the user's own text with no source fallback, so they are a plain
     // games column rather than an override (see the migration in db/index.js).
     if (hasKey(game, "notes"))       { baseAssignments.push("notes = ?");       baseParams.push(normalizeText(game.notes)) }
+
+    // Launch commands are local user preferences; metadata imports must never set them.
+    if (recordBaseEdits) {
+      for (const field of ['launch_program', 'launch_arguments']) {
+        if (hasKey(game, field)) {
+          baseAssignments.push(field + ' = ?')
+          baseParams.push(normalizeText(game[field]).trim())
+        }
+      }
+    }
 
     // Must run BEFORE the UPDATE, while the previous values are still readable.
     if (recordBaseEdits) {
@@ -834,15 +819,6 @@ const getGameRecordIds = () => {
   });
 };
 
-const removeGame = async (record_id) => {
-  return new Promise((resolve, reject) => {
-    getDb().run("DELETE FROM games WHERE record_id = ?", [record_id], (err) => {
-      if (err) reject(err);
-      else resolve({ success: true });
-    });
-  });
-};
-
 // Count versions for a game
 
 // Cheap library-wide totals, used so the UI can tell "still loading" apart from
@@ -948,36 +924,8 @@ async function deleteDownloadedArt(recordId, appPath, isDev) {
 
 // Full cleanup (images + mappings + versions + game record)
 
-const deleteGameCompletely = async (recordId, appPath, isDev) => {
+const deleteGameCompletely = async (recordId, appPath, isDev, { deleteArtworkFolder = false } = {}) => {
   const warnings = [];
-
-  try {
-    await deleteDownloadedArt(recordId, appPath, isDev);
-  } catch (err) {
-    console.error("deleteGameCompletely downloaded art cleanup failed:", err);
-    return { success: false, error: "Downloaded art cleanup failed: " + err.message };
-  }
-
-  try {
-    await deleteBanner(recordId, appPath, isDev);
-  } catch (err) {
-    console.warn("deleteGameCompletely banner cleanup warning:", err);
-    warnings.push(`Banner cleanup: ${err.message}`);
-  }
-
-  try {
-    await deletePreviews(recordId, appPath, isDev);
-  } catch (err) {
-    console.warn("deleteGameCompletely preview cleanup warning:", err);
-    warnings.push(`Preview cleanup: ${err.message}`);
-  }
-
-  try {
-    await deleteMediaAssets(recordId, appPath, isDev);
-  } catch (err) {
-    console.warn("deleteGameCompletely media asset cleanup warning:", err);
-    warnings.push(`Media asset cleanup: ${err.message}`);
-  }
 
   try {
     // FK cascades are dead code (pragma off); record_id reuse would make
@@ -1000,8 +948,8 @@ const deleteGameCompletely = async (recordId, appPath, isDev) => {
       "game_personal_ratings",
     ];
 
-    await dbRun("BEGIN IMMEDIATE TRANSACTION");
-    try {
+    const media = await withTransaction('games.delete', dbRun, async () => {
+      const files = await collectGameMedia(recordId);
       for (const tbl of tables) {
         await dbRun(`DELETE FROM ${tbl} WHERE record_id = ?`, [recordId]);
       }
@@ -1010,10 +958,28 @@ const deleteGameCompletely = async (recordId, appPath, isDev) => {
       const gameDelete = await dbRun(`DELETE FROM games WHERE record_id = ?`, [recordId]);
       if (!gameDelete.changes) throw new Error("Game record was not removed");
 
-      await dbRun("COMMIT");
+      return files;
+    }, { immediate: true });
+
+    // Files cannot be rolled back. Cleanup failures must not report a failed SQL delete.
+    try {
+      await cleanupGameMedia(media, appPath, isDev, { skipArtworkRecordId: deleteArtworkFolder === true ? recordId : null });
     } catch (err) {
-      await dbRun("ROLLBACK").catch(() => {});
-      throw err;
+      warnings.push(`Media cleanup: ${err.message}`);
+    }
+    if (deleteArtworkFolder === true) {
+      try {
+        await withWriteLock('games.deleteArtworkFolder', () => cleanupGameArtworkFolder(recordId, appPath, isDev));
+      } catch (err) {
+        warnings.push(`Artwork folder retained: ${err.message}`);
+      }
+    }
+
+    // Sweep generated derivatives that older versions left without DB rows.
+    try {
+      await withWriteLock('games.deleteDownloadedArt', () => deleteDownloadedArt(recordId, appPath, isDev));
+    } catch (err) {
+      warnings.push(`Downloaded art cleanup: ${err.message}`);
     }
 
     // The delete committed, so the games row is gone. Clear the deleted record's
@@ -1188,32 +1154,37 @@ const setManualMappings = async (recordId, mappings = {}) => {
   return clean
 }
 
+// Even a single UPDATE joins the active transaction on this connection.
+// Queue the whole user edit, including reads that determine the new values.
+const lockedEdit = edit => (...args) =>
+  withWriteLock('games.' + edit.name, () => edit(...args))
+
 module.exports = {
+  replaceGameTags,
   getTagState,
   setTagOverride,
   clearTagOverride,
-  addGame,
-  updateGame,
-  removeGame,
+  addGame: lockedEdit(addGame),
+  updateGame: lockedEdit(updateGame),
   countVersions,
   getLibraryStats,
-  deleteVersion,
+  deleteVersion: lockedEdit(deleteVersion),
   deleteGameCompletely,
   getGameRecordIds,
-  recordGameLaunchStarted,
-  recordGamePlaytime,
-  setGameFavorite,
-  setGamePlaystate,
-  setVersionPlaystate,
-  setVersionPlaystateByVersion,
-  setGameNotes,
-  setGamePersonalRatings,
-  mergeGamePersonalRatings,
-  setSelectedGameVersion,
+  recordGameLaunchStarted: lockedEdit(recordGameLaunchStarted),
+  recordGamePlaytime: lockedEdit(recordGamePlaytime),
+  setGameFavorite: lockedEdit(setGameFavorite),
+  setGamePlaystate: lockedEdit(setGamePlaystate),
+  setVersionPlaystate: lockedEdit(setVersionPlaystate),
+  setVersionPlaystateByVersion: lockedEdit(setVersionPlaystateByVersion),
+  setGameNotes: lockedEdit(setGameNotes),
+  setGamePersonalRatings: lockedEdit(setGamePersonalRatings),
+  mergeGamePersonalRatings: lockedEdit(mergeGamePersonalRatings),
+  setSelectedGameVersion: lockedEdit(setSelectedGameVersion),
   getUniqueFilterOptions,
   resetCachedFilterOptions,
   getManualMappings,
-  setManualMappings,
+  setManualMappings: lockedEdit(setManualMappings),
   getGameOverrides,
-  clearGameOverrides,
+  clearGameOverrides: lockedEdit(clearGameOverrides),
 }

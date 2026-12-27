@@ -1,6 +1,5 @@
 import React from 'react'
 import useImageFallback from '../../hooks/useImageFallback.js'
-import { getGameTitle } from '../../utils/gameDisplay.js'
 import { getContextImageSrc } from '../../utils/imageContextMenu.js'
 import BannerLayoutRenderer from './bannerLayout/BannerLayoutRenderer.jsx'
 import { useBannerTemplate } from '../../theme/BannerTemplateProvider.jsx'
@@ -20,7 +19,6 @@ const GameBanner = ({ game, onSelect, onContextMenu, onOpenUpdate = null }) => {
     resolvedBannerUrl === game.banner_url
       ? game
       : { ...game, banner_url: resolvedBannerUrl }
-  const displayTitle = getGameTitle(resolvedGame)
 
   // Legacy templates have one image, while layouts mark the foreground
   // explicitly so the blur layer cannot be mistaken for the displayed art.
@@ -50,7 +48,7 @@ const GameBanner = ({ game, onSelect, onContextMenu, onOpenUpdate = null }) => {
           />
         )
 
-  if (hasInstalledVersion) return renderedBanner
+  if (hasInstalledVersion || selectedTemplate.type !== 'legacy') return renderedBanner
 
   return (
     <div className="relative" title="Uninstalled">

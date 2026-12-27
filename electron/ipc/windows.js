@@ -5,7 +5,7 @@ const path = require('path')
 const fs = require('fs')
 const { spawn } = require('child_process')
 const { listInstalledBrowsers, resolveBrowserLaunch } = require('../utils/browserDetect')
-const { launchGame } = require('./games')
+const { launchTrustedVersion } = require('./games')
 const { handleImageContextAction } = require('../imageContextActions')
 
 
@@ -88,8 +88,8 @@ async function openExternalThroughBrowser(rawUrl, browserId, deps = {}) {
   return target.action === 'fallback' ? { success: true, fallback: true } : undefined
 }
 
-// Async because openFolder and collection visibility report outcomes. Other
-// actions remain fire-and-forget, which run-context-action reads as success.
+// Actions with a visible result return it to the React context menu.
+// Other actions may still return nothing.
 async function handleContextAction(data, sender, ctx) {
   if (!data || typeof data.action === "undefined") {
     console.error("handleContextAction: Invalid or missing data object", data);
@@ -98,29 +98,7 @@ async function handleContextAction(data, sender, ctx) {
 
   switch (data.action) {
     case "launch":
-      ctx.getTrustedVersion(data.recordId, data.version)
-        .then((selectedVersion) => {
-          const execPath = selectedVersion.exec_path || "";
-          const extension = execPath.includes(".")
-            ? execPath.split(".").pop().toLowerCase()
-            : "";
-          return launchGame({
-            execPath,
-            gamePath: selectedVersion.game_path || "",
-            extension,
-            recordId: data.recordId,
-            version: selectedVersion.version,
-            // Forwarded so this matches the launch-game IPC handler in
-            // ipc/games.js. Without them launchGame falls back to
-            // getSteamIDbyRecord, which resolves the TITLE mapping -- so a
-            // title holding two Steam versions launched whichever one that
-            // pointed at, regardless of the version clicked.
-            source: selectedVersion.source || null,
-            sourceAppId: selectedVersion.source_app_id || null,
-          });
-        })
-        .catch((err) => console.error("Context launch failed:", err));
-      break;
+      return await launchTrustedVersion(data, ctx.getTrustedVersion);
     case "openFolder":
       // Returned rather than logged. This used to end in a .catch that wrote to
       // a console the user does not have open, so a folder that could not be
@@ -176,14 +154,17 @@ async function handleContextAction(data, sender, ctx) {
           buttons: ["Remove from Library", "Cancel"],
           defaultId: 1,
           cancelId: 1,
+          checkboxLabel: "Also delete the remaining artwork folder, including custom files inside it",
+          checkboxChecked: false,
           title: "Remove Title from Library",
           message: `Remove "${data.title || "this title"}" from the local library?`,
           detail: "Game files will be kept on disk.",
         })
-        .then(async ({ response }) => {
+        .then(async ({ response, checkboxChecked }) => {
           if (response !== 0) return;
           const result = await ctx.deleteTitleRecord(data.recordId, {
             deleteFiles: false,
+            deleteArtworkFolder: checkboxChecked === true,
           });
           if (!result.success) {
             console.error("Context remove title failed:", result.error);
@@ -200,15 +181,18 @@ async function handleContextAction(data, sender, ctx) {
           buttons: ["Delete Files", "Cancel"],
           defaultId: 1,
           cancelId: 1,
+          checkboxLabel: "Also delete the remaining artwork folder, including custom files inside it",
+          checkboxChecked: false,
           title: "Delete Title and Files",
           message: `Delete "${data.title || "this title"}" and all linked files from disk?`,
           detail:
             "This removes the title from the library and deletes all linked version folders.\nThis cannot be undone.",
         })
-        .then(async ({ response }) => {
+        .then(async ({ response, checkboxChecked }) => {
           if (response !== 0) return;
           const result = await ctx.deleteTitleRecord(data.recordId, {
             deleteFiles: true,
+            deleteArtworkFolder: checkboxChecked === true,
           });
           if (!result.success) {
             console.error("Context delete title failed:", result.error);
@@ -353,7 +337,7 @@ async function handleContextAction(data, sender, ctx) {
 // ────────────────────────────────────────────────
 
 module.exports = function registerWindowsHandlers(ctx) {
-  const { mainWindow, settingsWindow, createImporterWindow } = ctx
+  const { createImporterWindow } = ctx
 
   const isMainWindowCloseRequest = (win, sender) => {
     if (!win) return false

@@ -60,8 +60,8 @@ test.each(['get-extension-status', 'save-extension-settings'])('%s retains the m
   const register = vm.runInNewContext(`(${src.match(/function registerExtensionHandlers\(ctx\) \{[\s\S]*?\n\}/)[0]})`, {
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
     ensureExtensionFiles: () => ({ ok: true }), ensureExtensionToken: async () => 'test-pairing-value',
-    isExtensionServerRunning: async () => false, startExtensionServer: start, stopExtensionServer: vi.fn(),
-    setTimeout: (callback) => callback(), console,
+    isExtensionServerRunning: async () => false, startExtensionServer: start, stopExtensionServer: vi.fn(), setOpenThreadWindow: vi.fn(),
+    setTimeout: (callback) => callback(), process: { defaultApp: false }, console,
   })
   register(ctx)
   await handlers.get(channel)({}, {})

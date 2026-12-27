@@ -4,7 +4,6 @@ import { useImageContextMenu } from '../../../hooks/useImageContextMenu.js'
 
 export default function HeroBanner({ game, heroOverride = null, logoOverride = null, bannerRef, bannerDimsRef, bannerMask, onLoad, onBack, showBack = true }) {
   const openImageContextMenu = useImageContextMenu()
-  const isCatalogEntry = game.isCatalogEntry === true
   // When the hero is Steam key-art, zoom it slightly so it fills the frame the
   // way Steam presents library_hero (which has built-in padding).
   const isSteamHero = !!(game.steam_appid || game.steam_id || heroOverride)

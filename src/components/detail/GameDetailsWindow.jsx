@@ -8,11 +8,13 @@ import VersionsTab from './window/VersionsTab.jsx'
 import MediaTab from './window/MediaTab.jsx'
 import MappingsTab from './window/MappingsTab.jsx'
 import ConfirmModal from '../ui/ConfirmModal.jsx'
+import { titleDeletionConfirmation } from './titleDeletionConfirmation.js'
 import ExternalLinksEditor from './ExternalLinksEditor.jsx'
 import { sanitizePercentText } from '../../utils/formatPercent.js'
 import { effectiveTitlePlaystate } from '../../utils/playstates.js'
 import { formatVersionDate } from '../../utils/formatVersionDate.js'
-import { formatReleaseDate } from './page/gameDetailUtils.js'
+import { formatOverrideValue, formatReleaseDate } from './page/gameDetailUtils.js'
+import { toMediaSrc } from '../../utils/mediaSrc.js'
 
 const DETAILS_TABS = ['Record', 'Versions', 'Media', 'Mappings']
 
@@ -100,6 +102,8 @@ export function gameToFormData(g) {
     genre: g.genre || '',
     voice: g.voice || '',
     rating: g.rating || '',
+    launch_program: g.launch_program || '',
+    launch_arguments: g.launch_arguments || '',
     notes: g.notes || '',
   }
 }
@@ -129,6 +133,8 @@ const FORM_TO_PAYLOAD = {
   rating: 'rating',
   description: 'overview',
   // A real games column, not an override — see the migration in db/index.js.
+  launch_program: 'launch_program',
+  launch_arguments: 'launch_arguments',
   notes: 'notes',
 }
 
@@ -144,6 +150,22 @@ const FORM_TO_PAYLOAD = {
 //
 // A field the user has emptied is still "changed", and is sent as '' — the DB
 // layer reads that as "clear this override" and restores the source value.
+// Add Version's import request (#259). The delete flag is only sent for an
+// archive, matching the other install paths: main ignores it for anything else,
+// and a folder is never deleted from this dialog.
+const ADD_VERSION_ARCHIVE_RE = /\.(zip|7z|rar)$/i
+export function addVersionImportParams(recordId, draft = {}) {
+  const sourcePath = String(draft.sourcePath || '')
+  return {
+    recordId,
+    sourcePath,
+    version: String(draft.version || '').trim(),
+    replaceExisting: false,
+    ...(draft.collectionId == null ? {} : { collectionId: draft.collectionId }),
+    deleteSourceArchiveAfterImport: draft.deleteSource === true && ADD_VERSION_ARCHIVE_RE.test(sourcePath),
+  }
+}
+
 export function buildChangedPayload(current, baseline) {
   const payload = {}
   for (const [formKey, payloadKey] of Object.entries(FORM_TO_PAYLOAD)) {
@@ -218,7 +240,6 @@ const GameDetailWindow = () => {
   const [mappingDraft, setMappingDraft] = useState({ f95: '', steam: '', gog: '', lewdcorner: '' })
   const [mappingBusy, setMappingBusy] = useState(false)
   const [externalLinksModalOpen, setExternalLinksModalOpen] = useState(false)
-  const [dataReceived, setDataReceived] = useState(false)
   const [loadError, setLoadError] = useState(false)
   const dataHandledRef = useRef(false)
   const retryLoadRef = useRef(null)
@@ -304,7 +325,6 @@ const GameDetailWindow = () => {
     const handleGameData = (event, fetchedGame) => {
       if (dataHandledRef.current) return
       dataHandledRef.current = true
-      setDataReceived(true)
       if (!fetchedGame) { setLoadError(true); return }
       setGame(fetchedGame)
       setVersions(fetchedGame.versions || [])
@@ -346,11 +366,11 @@ const GameDetailWindow = () => {
         setTimeout(() => setImportProgress({ text: '', progress: 0, total: 0 }), 2000)
       }
     }
-    window.electronAPI.onGameDetailsImportProgress(handleImportProgress)
+    const unsubscribeProgress = window.electronAPI.onGameDetailsImportProgress(handleImportProgress)
     const handleTabSelect = (event, tab) => setActiveTab(resolveDetailsTab(`?tab=${tab}`))
     window.electronAPI.onGameDetailsSelectTab(handleTabSelect)
     return () => {
-      window.electronAPI.removeGameDetailsImportProgressListener(handleImportProgress)
+      unsubscribeProgress()
       window.electronAPI.removeGameDetailsSelectTabListener(handleTabSelect)
     }
   }, [])
@@ -657,7 +677,7 @@ const GameDetailWindow = () => {
     // Open the modal first (task: Add should be a modal), then let the user
     // choose the source from within it — rather than jumping straight to the
     // OS file picker before any modal appears.
-    setAddVersionDraft({ sourcePath: '', version: '' })
+    setAddVersionDraft({ sourcePath: '', version: '', deleteSource: false })
     setAddVersionError('')
   }
 
@@ -693,13 +713,7 @@ const GameDetailWindow = () => {
     setAddVersionBusy(true)
     setAddVersionError('')
     try {
-      const result = await window.electronAPI.importLocalGameVersion?.({
-        recordId: game.record_id,
-        sourcePath: addVersionDraft.sourcePath,
-        collectionId: addVersionDraft.collectionId ?? null,
-        version,
-        replaceExisting: false,
-      })
+      const result = await window.electronAPI.importLocalGameVersion?.(addVersionImportParams(game.record_id, addVersionDraft))
       if (!result?.success) throw new Error(result?.error || 'Import failed')
       const refreshedGame = await window.electronAPI.getGame(game.record_id)
       if (refreshedGame) refreshFromGame(refreshedGame)
@@ -723,8 +737,9 @@ const GameDetailWindow = () => {
         body: `Remove "${game.title}" from the local library?\n\nThis is the last version. Game files will be kept on disk.`,
         confirmLabel: 'Remove',
         tone: 'danger',
-        onConfirm: () => runDialogAction(async () => {
-          const dbResult = await window.electronAPI.deleteGameCompletely(game.record_id)
+        checkboxLabel: 'Also delete the remaining artwork folder, including custom files inside it',
+        onConfirm: (deleteArtworkFolder) => runDialogAction(async () => {
+          const dbResult = await window.electronAPI.deleteTitle({ recordId: game.record_id, deleteFiles: false, deleteArtworkFolder })
           if (!dbResult.success) { showAlert('Remove failed', dbResult.error || 'Unknown error'); return }
           window.electronAPI.closeWindow()
         }),
@@ -769,33 +784,15 @@ const GameDetailWindow = () => {
   }
 
   const handleRemoveTitle = async () => {
-    openConfirm({
-      title: 'Remove title from library',
-      body: `Remove "${game.title}" from the local library?\n\nGame files will be kept on disk.`,
-      confirmLabel: 'Remove Title',
-      tone: 'danger',
-      onConfirm: () => runDialogAction(async () => {
-        const result = await window.electronAPI.deleteTitle({ recordId: game.record_id, deleteFiles: false })
-        if (!result.success) { showAlert('Remove failed', result.error || 'Unknown error'); return }
-        window.electronAPI.closeWindow()
-      }),
-    })
+    openConfirm(titleDeletionConfirmation(game, false, {
+      runDialogAction, showAlert, onSuccess: () => window.electronAPI.closeWindow(),
+    }))
   }
 
   const handleDeleteTitleAndFiles = async () => {
-    const versionPaths = (game.versions || []).map((v) => v.game_path).filter(Boolean)
-    const pathList = versionPaths.length ? `\n\nFolders to delete:\n${versionPaths.join('\n')}` : '\n\nNo linked folders found.'
-    openConfirm({
-      title: 'Delete title and files',
-      body: `Delete "${game.title}" and all linked files from disk?${pathList}\n\nThis cannot be undone.`,
-      confirmLabel: 'Delete Everything',
-      tone: 'danger',
-      onConfirm: () => runDialogAction(async () => {
-        const result = await window.electronAPI.deleteTitle({ recordId: game.record_id, deleteFiles: true })
-        if (!result.success) { showAlert('Delete failed', result.error || 'Unknown error'); return }
-        window.electronAPI.closeWindow()
-      }),
-    })
+    openConfirm(titleDeletionConfirmation(game, true, {
+      runDialogAction, showAlert, onSuccess: () => window.electronAPI.closeWindow(),
+    }))
   }
 
   const handleSave = async () => {
@@ -844,7 +841,7 @@ const GameDetailWindow = () => {
     // Values are clipped because Description can hold a full synopsis, which
     // would otherwise push the dialog buttons off screen.
     const clip = (text, max = 160) => {
-      const value = String(text ?? '').replace(/\s+/g, ' ').trim()
+      const value = String(formatOverrideValue(formKey, text) ?? '').replace(/\s+/g, ' ').trim()
       return value.length > max ? `${value.slice(0, max).trimEnd()}…` : value
     }
     // Title/Engine/Developer are base games columns with no override row, so a
@@ -1048,6 +1045,8 @@ const GameDetailWindow = () => {
                 versions={versions}
                 selectedVersion={selectedVersion}
                 versionData={versionData}
+                launchOptions={window.electronAPI?.isWindows?.() ? formData : null}
+                onLaunchOptionChange={(name, value) => setFormData(current => ({ ...current, [name]: value }))}
                 onVersionSelect={(version) => handleVersionSelect(version, true)}
                 onVersionInputChange={(e) => setVersionData({ ...versionData, [e.target.name]: e.target.value })}
                 onSetPath={handleSetPath}
@@ -1183,6 +1182,17 @@ const GameDetailWindow = () => {
               collectionId={addVersionDraft.collectionId ?? null}
               onCollectionChange={(collectionId) => setAddVersionDraft((current) => ({ ...current, collectionId }))}
             />
+            {/\.(zip|7z|rar)$/i.test(addVersionDraft.sourcePath || '') && (
+              <label className="flex items-center gap-2 text-sm mt-3">
+                <input
+                  type="checkbox"
+                  checked={addVersionDraft.deleteSource === true}
+                  onChange={(event) => setAddVersionDraft((current) => ({ ...current, deleteSource: event.target.checked }))}
+                  disabled={addVersionBusy}
+                />
+                Delete source archive after import
+              </label>
+            )}
             {addVersionError && <div className="text-danger text-sm mt-2">{addVersionError}</div>}
             <div className="flex justify-end gap-2 mt-4">
               <button
@@ -1210,6 +1220,7 @@ const GameDetailWindow = () => {
         confirmLabel={dialog?.confirmLabel}
         cancelLabel={dialog?.cancelLabel}
         tone={dialog?.tone}
+        checkboxLabel={dialog?.checkboxLabel}
         alert={dialog?.alert}
         busy={dialogBusy}
         onConfirm={dialog?.onConfirm}

@@ -5,7 +5,7 @@ import SteamLibraryStep from './steps/SteamLibraryStep.jsx'
 import ManualAddStep from './steps/ManualAddStep.jsx'
 import ExternalLibraryStep from './steps/ExternalLibraryStep.jsx'
 import ImportPlanModal from './ImportPlanModal.jsx'
-import { getScanGameKey, hasStableScanKey } from './scanRowKey.js'
+import { getScanGameKey, hasStableScanKey, visibleScanSelection } from './scanRowKey.js'
 import { EXTERNAL_LIBRARY_SOURCE_IDS, normalizeImporterSource } from './importerSources.js'
 import { buildFolderRegex } from './folderRegex.js'
 import WindowTitleBar from '../ui/WindowTitleBar.jsx'
@@ -115,6 +115,7 @@ const Importer = () => {
 
   // ── Scan results ──────────────────────────────────────────────────────────
   const [progress, setProgress] = useState(initialScanProgress)
+  const matchProgressRef = useRef(null)
   const [progressLabel, setProgressLabel] = useState(null)
   const [gamesList, setGamesList] = useState([])
   const [hideMatches, setHideMatches] = useState(false)
@@ -151,11 +152,6 @@ const Importer = () => {
     game.sourceType === 'steam' ||
     game.scanStatus === 'steamVersion' ||
     /^\d+$/.test(String(game.steamId || game.steam_id || game.steam_appid || game.appid || '').trim())
-  )
-  const isGogImportRow = (game = {}) => (
-    game.sourceType === 'gog' ||
-    game.scanStatus === 'gogVersion' ||
-    Boolean(game.gogId || game.gog_id || game.gog_appid)
   )
 
   const normalizeMatchState = (game = {}) => {
@@ -504,13 +500,10 @@ const Importer = () => {
   const badScanRowCount = useMemo(() => gamesList.filter(isBadScanRow).length, [gamesList])
 
   useEffect(() => {
-    const visibleKeys = new Set(gamesList.map(getScanGameKey))
-    setSelectedScanRowKeys((prev) => {
-      const next = new Set([...prev].filter((key) => visibleKeys.has(key)))
-      return next.size === prev.size ? prev : next
-    })
-    setLastSelectedScanRowKey((prev) => (prev && visibleKeys.has(prev) ? prev : ''))
-  }, [gamesList])
+    setSelectedScanRowKeys(prev => visibleScanSelection(sortedRows, prev))
+    setLastSelectedScanRowKey(prev =>
+      prev && sortedRows.some(({ game }) => getScanGameKey(game) === prev) ? prev : '')
+  }, [sortedRows])
 
   const clearScanRowSelection = useCallback(() => {
     setSelectedScanRowKeys(new Set())
@@ -640,7 +633,7 @@ const Importer = () => {
       const isSteamVersion = status?.status === 'steamVersion'
       const isLewdCornerVersion = status?.status === 'lewdCornerVersion'
       return applyReplaceOptions({
-        ...game, recordExist,
+        ...game, version: status?.version ?? game.version, recordExist,
         existingRecordId: status?.recordId || '',
         scanStatus: recordExist ? 'alreadyImported' : isSteamVersion ? 'steamVersion' : isLewdCornerVersion ? 'lewdCornerVersion' : status?.status === 'repairPath' ? 'repairPath' : 'new',
         scanMessage: recordExist ? 'Already imported' : isSteamVersion ? 'Add as Steam version' : isLewdCornerVersion ? 'Add as LewdCorner version' : status?.status === 'repairPath' ? 'Repair path' : game.scanMessage || (game.isArchive ? 'Archive' : 'Ready to import'),
@@ -1344,6 +1337,7 @@ const Importer = () => {
       return {
         ...game,
         [field]: value,
+        ...(field === 'version' ? { filenameVersion: undefined } : {}),
         ...(MATCH_INPUT_FIELDS.includes(field) ? { matchDirty: true } : {}),
         ...(manuallyCorrected
           ? {
@@ -1570,6 +1564,19 @@ const Importer = () => {
     // Counts only the rows actually being worked, so the progress bar measures
     // the work rather than the list length.
     let processed = 0
+    let lastProgressAt = performance.now()
+    // Pace progress messages independently of the number of visible rows
+    // by elapsed time and yield for cancellation even on rows that skip IPC.
+    const finishRow = async () => {
+      processed += 1
+      const now = performance.now()
+      if (processed === total || now - lastProgressAt < 150) return
+      lastProgressAt = now
+      const value = processed
+      matchProgressRef.current?.(value)
+      window.electronAPI.sendUpdateProgress({ value, total })
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
     for (let i = 0; i < updatedGames.length; i++) {
       if (matchCancelRef.current) break
       let game = { ...updatedGames[i] }
@@ -1577,9 +1584,7 @@ const Importer = () => {
       // one event-loop turn for every already-matched game in the library.
       if (!staleKeys.has(getScanGameKey(game))) continue
       if (!isNewScanRow(game) && game.scanStatus !== 'pendingMatch') {
-        processed += 1
-        setProgress((prev) => ({ ...prev, value: processed }))
-        await new Promise((r) => setTimeout(r, 0))
+        await finishRow()
         continue
       }
       const f95IdStr = normalizeF95IdInput(game.f95Id)
@@ -1587,9 +1592,7 @@ const Importer = () => {
       game = { ...game, f95Id: f95IdStr, lcId: lcIdStr || game.lcId || '', lewdCornerId: lcIdStr || game.lewdCornerId || '' }
       if (game.sourceType !== 'renpySave' && !f95IdStr && !lcIdStr && game.atlasId && game.results?.length === 1 && game.results[0]?.key === 'match' && game.resultVisibility === 'visible') {
         updatedGames[i] = { ...game, matchDirty: false }
-        processed += 1
-        setProgress((prev) => ({ ...prev, value: processed }))
-        await new Promise((r) => setTimeout(r, 0))
+        await finishRow()
         continue
       }
       let data
@@ -1632,10 +1635,7 @@ const Importer = () => {
         if (matchCancelRef.current) break
       }
       updatedGames[i] = { ...game, matchDirty: false }
-      processed += 1
-        setProgress((prev) => ({ ...prev, value: processed }))
-      window.electronAPI.sendUpdateProgress({ value: processed, total })
-      await new Promise((r) => setTimeout(r, 50))
+      await finishRow()
     }
     if (!matchCancelRef.current) {
       setGamesList((prev) => {
@@ -1953,7 +1953,7 @@ const Importer = () => {
         <div className="flex-1 min-h-0 p-4 overflow-y-auto scroll-window-inset">
           {view === 'settings' && (
             <SettingsStep
-              folder={folder} customFormat={customFormat} useUnstructured={useUnstructured}
+              folder={folder} customFormat={customFormat}
               gameExt={gameExt} archiveExt={archiveExt}
               includeArchives={includeArchives}
               useCustomRegex={useCustomRegex} customRegex={customRegex}
@@ -1981,19 +1981,14 @@ const Importer = () => {
 
           {view === 'scan' && (
             <ScanStep
-              progress={progress} progressLabel={progressLabel}
+              progress={progress} progressLabel={progressLabel} matchProgressRef={matchProgressRef}
               visibleStats={visibleStats}
               sortedRows={sortedRows} isNewScanRow={isNewScanRow} sortConfig={sortConfig}
-              hideMatches={hideMatches} includeUnmatched={includeUnmatched}
-              forceReimport={forceReimport}
-              autoSelectLatestReplaceVersion={autoSelectLatestReplaceVersion}
+              includeUnmatched={includeUnmatched} forceReimport={forceReimport}
               selectedRowKeys={selectedScanRowKeys}
               selectedRowCount={selectedScanRowCount}
               badRowCount={badScanRowCount}
               lastSelectedRowKey={lastSelectedScanRowKey}
-              canImport={canImport} isResolvingMatches={isResolvingMatches}
-              isScanActive={isScanActive} isCancelingScan={isCancelingScan}
-              getImportDisabledReason={getImportDisabledReason}
               importMode={importMode} scanPath={scanPath} scanMessage={scanMessage}
               onSort={handleSort} onUpdateGame={updateGame} onDeleteGame={deleteGame}
               onToggleRowSelection={toggleScanRowSelection}
@@ -2002,13 +1997,12 @@ const Importer = () => {
               onClearRowSelection={clearScanRowSelection}
               onDeleteSelectedRows={deleteSelectedGames}
               onDeleteBadRows={deleteBadRows}
-              onResultChange={handleResultChange} onUpdateMatches={updateMatches}
+              onResultChange={handleResultChange}
               onHydrateManualF95Id={hydrateManualF95Id}
               onHydrateManualLcId={hydrateManualLcId}
-              onCancelMatch={cancelScanOrMatch} onImport={requestImport}
               onSelectRenpyFolder={selectRenpySaveFolder}
               getGameKey={getScanGameKey} getRowImportStatus={getRowImportStatus}
-              setHideMatches={setHideMatches} setIncludeUnmatched={setIncludeUnmatched}
+              setIncludeUnmatched={setIncludeUnmatched}
               setForceReimport={setForceReimport}
               showWishlist={importMode === 'externalLibrary'}
               wishlistCount={wishlistGames.length}

@@ -69,6 +69,7 @@ try {
 const getBrowserWindow = () => electronModule?.BrowserWindow || null
 
 let server = null
+let openThreadWindow = null
 let activePort = 57096
 let getConfigFn = null
 let getMainWindowFn = null
@@ -282,6 +283,30 @@ async function getGamesList() {
   }
 }
 
+// A forum id is scoped to its provider. Prefer a linked library title even
+// when the user's only local mapping is to its parent Atlas catalog entry.
+async function resolveThreadTarget(rawUrl, lookup = queryDbGet) {
+  let url
+  try { url = new URL(rawUrl) } catch { return { error: 'Invalid thread URL.' } }
+  const host = url.hostname.toLowerCase().replace(/^www\./, '')
+  const thread = /^\/threads\/(?:[^/]*\.)?(\d+)(?:\/|$)/.exec(url.pathname)
+  if (!['https:', 'http:'].includes(url.protocol) || !['f95zone.to', 'lewdcorner.com'].includes(host) || !thread) {
+    return { error: 'Unsupported thread URL.' }
+  }
+  const f95 = host === 'f95zone.to'
+  const prefix = f95 ? 'f95_zone' : 'lewdcorner'
+  const idColumn = f95 ? 'f95_id' : 'lc_id'
+  const id = thread[1]
+  const direct = await lookup(`SELECT record_id FROM ${prefix}_mappings WHERE ${idColumn} = ? LIMIT 1`, [id])
+  if (direct?.record_id) return { recordId: direct.record_id }
+  const catalog = await lookup(`SELECT d.atlas_id, m.record_id FROM ${prefix}_data d
+    LEFT JOIN atlas_mappings m ON m.atlas_id = d.atlas_id WHERE d.${idColumn} = ? LIMIT 1`, [id])
+  if (catalog?.record_id) return { recordId: catalog.record_id }
+  if (catalog?.atlas_id) return { catalogRef: `catalog:${catalog.atlas_id}` }
+  if (catalog && !f95) return { catalogRef: `catalog:lewdcorner:${id}` }
+  return { error: 'No matching title in Atlas.' }
+}
+
 async function addGameUrl(rawUrl) {
   const info = extractThreadInfo(rawUrl)
   if (!info) return { success: false, reason: 'Invalid or unsupported forum thread URL' }
@@ -425,6 +450,15 @@ function handleRequest(req, res) {
     req.on('end', async () => {
       try {
         if (pathname === '/window/show' || pathname === '/api/window/show') {
+          if (body) {
+            const target = await resolveThreadTarget(JSON.parse(body).url)
+            if (!openThreadWindow?.(target)) {
+              sendJson(res, 503, { error: 'Atlas is starting.' })
+              return
+            }
+            sendJson(res, 200, { success: true })
+            return
+          }
           // Electron lists newer secondary windows first; resolve the live main window explicitly.
           const mainWin = getMainWindowFn?.()
           if (!mainWin || mainWin.isDestroyed()) {
@@ -533,4 +567,7 @@ module.exports = {
   stopExtensionServer,
   isExtensionServerRunning,
   extractThreadInfo,
+  resolveThreadTarget,
+  // Keep the main window callback across Settings-triggered RPC restarts.
+  setOpenThreadWindow(callback) { openThreadWindow = callback },
 }

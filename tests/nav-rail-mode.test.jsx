@@ -46,6 +46,17 @@ test('Sidebar follows a programmatic jump back to Library', async () => {
   result.unmount()
 })
 
+test('the top navigation Filters button toggles the search panel once', async () => {
+  const onToggleSearchSidebar = vi.fn()
+  let view
+  await act(async () => {
+    view = render(withTheme(<TopNav {...railProps} onToggleSearchSidebar={onToggleSearchSidebar} />))
+  })
+  clickNav('Filters')
+  expect(onToggleSearchSidebar).toHaveBeenCalledTimes(1)
+  view.unmount()
+})
+
 test('TopNav follows a programmatic jump back to Library', async () => {
   let result
   await act(async () => {
@@ -58,4 +69,14 @@ test('TopNav follows a programmatic jump back to Library', async () => {
   expect(navNodeFor('Library').className).toMatch(/active/)
   expect(navNodeFor('Browse').className).not.toMatch(/active/)
   result.unmount()
+})
+
+test('#177 selected top navigation uses the theme accent for its foreground', async () => {
+  let view
+  await act(async () => {
+    view = render(withTheme(<TopNav {...railProps} libraryMode="local" group="left" />))
+  })
+  expect(navNodeFor('Library').classList.contains('text-accent')).toBe(true)
+  expect(navNodeFor('Library').classList.contains('bg-accent')).toBe(false)
+  view.unmount()
 })

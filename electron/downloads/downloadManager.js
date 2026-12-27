@@ -96,6 +96,7 @@ const cancelRetry = (id) => {
 // Live transfers, keyed by download id, so pause/cancel can reach into them.
 const active = new Map();
 let runnerScheduled = false;
+let rerunRequested = false;
 let emitter = null;
 let watcher = null;
 let watchTimer = null;
@@ -137,6 +138,7 @@ const publish = async (id) => {
 
 const setState = async (id, state, patch = {}) => {
   await downloadsDb.updateDownload(id, { state, ...patch });
+  appLog.write("download-install", { id, stage: state });
   // Completions go to the front of Completed; cancellations keep their queue place.
   if (state === "done") await downloadsDb.moveDownloadToFront(id);
   return publish(id);
@@ -147,7 +149,10 @@ const setState = async (id, state, patch = {}) => {
 const sanitizeFileName = (value) => {
   const base = String(value || "").trim().replace(/[\\/:*?"<>|\x00-\x1f]/g, "_");
   // Long names blow past path limits once joined to a nested library folder.
-  return base.slice(0, 180) || "download";
+  const name = base.replace(/^[. ]+/, "").slice(0, 180).replace(/[. ]+$/, "");
+  if (!name) throw new Error("Empty download filename");
+  // Windows treats device names as special even with an extension.
+  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name) ? "_" + name : name;
 };
 
 // Prefer the server's filename, then the URL's last segment, then the title.
@@ -230,21 +235,48 @@ const requestWithRedirects = (url, { headers = {}, redirectsLeft = MAX_REDIRECTS
     });
   });
 
-const startTransfer = async (item) => {
-  const downloadsDir = getDownloadsDir();
-  if (!downloadsDir) {
-    await setState(item.id, "failed", { error: "No downloads folder is configured" });
-    return;
-  }
-  await fsp.mkdir(downloadsDir, { recursive: true });
+// All host adapters and saved queue entries converge here before any file is opened.
+const downloadPath = async (downloadsDir, probe, item, response, finalUrl) => {
+  const fileName = probe.fileName || item.fileName || deriveFileName(item, response, finalUrl);
+  return uniquePath(path.join(downloadsDir, sanitizeFileName(fileName)));
+};
 
+// Resumes reuse a persisted path, including entries created before #486.
+const assertDownloadPath = async (downloadsDir, filePath) => {
+  const relative = path.relative(path.resolve(downloadsDir), path.resolve(filePath));
+  if (!relative || relative === ".." || path.isAbsolute(relative) || /[\\/:]/.test(relative)) {
+    throw new Error("Download path is outside the downloads folder");
+  }
+  const stat = await fsp.lstat(filePath).catch((err) => {
+    if (err.code !== "ENOENT") throw err;
+  });
+  if (stat && (!stat.isFile() || stat.nlink > 1)) throw new Error("Unsafe download target");
+};
+
+const startTransfer = async (item) => {
+  // Reserve a slot synchronously. A slow downloads drive must not let the
+  // runner start another transfer while this one prepares its directory.
   const controller = { canceled: false, paused: false, stream: null, response: null };
   active.set(item.id, controller);
 
+  let folderReady = false;
   try {
+    const downloadsDir = getDownloadsDir();
+    if (!downloadsDir) {
+      await setState(item.id, "failed", { error: "No downloads folder is configured" });
+      return;
+    }
+    await fsp.mkdir(downloadsDir, { recursive: true });
+    folderReady = true;
+    if (controller.canceled || controller.paused) {
+      await setState(item.id, controller.canceled ? "canceled" : "paused");
+      return;
+    }
+
     // Resume when we already have bytes on disk and the file is still there.
     let existingBytes = 0;
     if (item.filePath) {
+      await assertDownloadPath(downloadsDir, item.filePath);
       existingBytes = await fsp
         .stat(item.filePath)
         .then((stat) => stat.size)
@@ -358,7 +390,7 @@ const startTransfer = async (item) => {
       // anything guessable from the URL, and the size gives an honest
       // progress bar instead of an indeterminate one.
       await downloadsDb.updateDownload(item.id, {
-        ...(probe.fileName && !item.fileName ? { fileName: probe.fileName } : {}),
+        ...(probe.fileName && !item.fileName ? { fileName: sanitizeFileName(probe.fileName) } : {}),
         ...(probe.fileSize ? { totalBytes: probe.fileSize } : {}),
         // Keep the real hostname. Overwriting it with the plugin id
         // ("pixeldrain" rather than "pixeldrain.com") broke the favicon lookup
@@ -386,6 +418,12 @@ const startTransfer = async (item) => {
       throw new Error(`Server responded ${status}`);
     }
 
+    if (/^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(response.headers["content-type"] || "")) {
+      response.destroy();
+      await handleFailure(item.id, "fatal", "The host returned an HTML page instead of a download. Try another mirror.");
+      return;
+    }
+
     // A server that ignores Range replies 200 and restarts the body, so the
     // partial file has to be thrown away rather than appended to.
     const isResume = status === 206 && existingBytes > 0;
@@ -398,9 +436,7 @@ const startTransfer = async (item) => {
     if (!filePath || !isResume) {
       // Plugin-reported name wins: it is the uploader's actual filename,
       // where deriveFileName can only guess from headers or the url path.
-      const fileName = probe.fileName || item.fileName
-        || deriveFileName(item, response, finalUrl);
-      filePath = await uniquePath(path.join(downloadsDir, fileName));
+      filePath = await downloadPath(downloadsDir, probe, item, response, finalUrl);
       await downloadsDb.updateDownload(item.id, {
         filePath,
         fileName: path.basename(filePath),
@@ -413,8 +449,9 @@ const startTransfer = async (item) => {
     });
     await publish(item.id);
 
+    await assertDownloadPath(downloadsDir, filePath);
     const fileStream = fs.createWriteStream(filePath, {
-      flags: isResume ? "a" : "w",
+      flags: isResume ? "a" : "wx",
     });
     controller.stream = fileStream;
 
@@ -422,6 +459,9 @@ const startTransfer = async (item) => {
     let lastReport = 0;
     response.on("data", (chunk) => {
       received += chunk.length;
+      if (totalBytes > 0 && received === totalBytes) {
+        appLog.write("download-install", { id: item.id, stage: "expected-bytes-received", received });
+      }
       const stamp = Date.now();
       if (stamp - lastReport >= PROGRESS_INTERVAL_MS) {
         lastReport = stamp;
@@ -461,6 +501,7 @@ const startTransfer = async (item) => {
     await (decryptStream
       ? pipeline(response, decryptStream, fileStream)
       : pipeline(response, fileStream));
+    appLog.write("download-install", { id: item.id, stage: "stream-finished", received });
 
     if (controller.canceled) {
       await fsp.rm(filePath, { force: true }).catch(() => {});
@@ -500,11 +541,14 @@ const startTransfer = async (item) => {
     await downloadsDb.updateDownload(item.id, { receivedBytes: received });
     await finishFile(item.id, filePath, received);
   } catch (err) {
+    controller.response?.destroy?.();
     const controllerState = active.get(item.id);
     if (controllerState?.canceled) {
       await setState(item.id, "canceled");
     } else if (controllerState?.paused) {
       await setState(item.id, "paused");
+    } else if (!folderReady) {
+      await setState(item.id, "failed", { error: `Cannot prepare downloads folder: ${err.message}` });
     } else {
       // Socket-level failures never reach a plugin's classifier, so they are
       // treated as transient and get the one retry.
@@ -521,22 +565,35 @@ const startTransfer = async (item) => {
 // A finished file: sanity-check it, then hand it to the attach step. Verifying is
 // intentionally cheap — we have no checksum from these hosts, so all we can
 // assert is that the file exists and matches the length the server promised.
-const finishFile = async (id, filePath, receivedBytes) => {
+const finishFile = async (id, filePath, receivedBytes, { manual = false } = {}) => {
   await setState(id, "verifying");
   const item = await downloadsDb.getDownload(id);
   if (!item) return;
 
+  // Manual selections belong to the user. Let the picker offer another
+  // choice instead of putting a rejected file on the destructive Retry path.
+  const rejectFile = (error, patch = {}) => {
+    if (manual) throw new Error(error);
+    return setState(id, "failed", { error, ...patch });
+  };
   const stat = await fsp.stat(filePath).catch(() => null);
-  if (!stat || stat.size === 0) {
-    await setState(id, "failed", { error: "Downloaded file is missing or empty" });
-    return;
+  if (!stat?.isFile() || stat.size === 0) {
+    return rejectFile("Downloaded file is missing or empty");
+  }
+  // Share pages can also arrive as octet-stream. Inspect the assembled file
+  // so resumed downloads and watched-folder imports get the same check.
+  const file = await fsp.open(filePath, "r");
+  try {
+    const prefix = Buffer.alloc(1024);
+    const { bytesRead } = await file.read(prefix, 0, prefix.length, 0);
+    if (/^\s*(?:<!doctype\s+html\b|<html\b|<head\b)/i.test(prefix.toString("utf8", 0, bytesRead))) {
+      return rejectFile("The host returned an HTML page instead of a download. Try another mirror.");
+    }
+  } finally {
+    await file.close();
   }
   if (item.totalBytes > 0 && stat.size !== item.totalBytes) {
-    await setState(id, "failed", {
-      error: `Incomplete: got ${stat.size} of ${item.totalBytes} bytes`,
-      receivedBytes: stat.size,
-    });
-    return;
+    return rejectFile(`Incomplete: got ${stat.size} of ${item.totalBytes} bytes`, { receivedBytes: stat.size });
   }
 
   await downloadsDb.updateDownload(id, {
@@ -544,6 +601,7 @@ const finishFile = async (id, filePath, receivedBytes) => {
     totalBytes: item.totalBytes || stat.size,
     filePath,
     fileName: path.basename(filePath),
+    ...(manual ? { source: "manual", error: "" } : {}),
   });
 
   // Stop here. The bytes are on disk and verified, but installing means
@@ -551,8 +609,9 @@ const finishFile = async (id, filePath, receivedBytes) => {
   // existing build - so it waits for the user to confirm rather than acting on
   // a filename guess. The renderer drives the rest via downloads-install.
   attempts.delete(id);
-  await setState(id, "ready");
-  emit("download-complete", await downloadsDb.getDownload(id));
+  const ready = await setState(id, "ready");
+  emit("download-complete", ready);
+  return ready;
 };
 
 // State transitions for callers outside this module - specifically the
@@ -609,21 +668,27 @@ const handleFailure = async (id, kind, message) => {
 };
 
 const scheduleRunner = () => {
-  if (runnerScheduled) return;
+  // Keep the runner exclusive across the SELECT and UPDATE. A request
+  // arriving during an empty lookup still needs a pass after it returns.
+  if (runnerScheduled) {
+    rerunRequested = true;
+    return;
+  }
   runnerScheduled = true;
   setImmediate(async () => {
-    runnerScheduled = false;
+    rerunRequested = false;
     try {
       while (active.size < MAX_CONCURRENT) {
         const next = await downloadsDb.claimNextQueued();
         if (!next) break;
-        // Mark it taken before awaiting anything else, or two runner passes can
-        // claim the same row.
         await downloadsDb.updateDownload(next.id, { state: "downloading" });
         startTransfer({ ...next, state: "downloading" });
       }
     } catch (err) {
       console.error("Download runner failed:", err.message);
+    } finally {
+      runnerScheduled = false;
+      if (rerunRequested) scheduleRunner();
     }
   });
 };
@@ -672,6 +737,16 @@ const resume = async (id) => {
   return { success: true };
 };
 
+// Retrying an old unsafe queue entry must not delete the path we refused to resume.
+const discardPartial = async (filePath) => {
+  const dir = getDownloadsDir();
+  if (!dir || !filePath) return;
+  try {
+    await assertDownloadPath(dir, filePath);
+    await fsp.rm(filePath, { force: true });
+  } catch { /* Keep unverified files and let the queue entry be cleared. */ }
+};
+
 const cancel = async (id) => {
   cancelRetry(id);
   attempts.delete(id);
@@ -684,7 +759,10 @@ const cancel = async (id) => {
   }
   const item = await downloadsDb.getDownload(id);
   if (!item) return { success: false, error: "Download not found" };
-  if (item.filePath) await fsp.rm(item.filePath, { force: true }).catch(() => {});
+  // Remove from list also calls cancel. A finished row may point to an archive
+  // the user kept, so only remove's explicit deleteFile option may discard it.
+  if (downloadsDb.TERMINAL_STATES.includes(item.state)) return { success: true };
+  await discardPartial(item.filePath);
   await setState(id, "canceled", { receivedBytes: 0 });
   return { success: true };
 };
@@ -697,7 +775,7 @@ const retry = async (id) => {
   if (!item) return { success: false, error: "Download not found" };
   // A failed partial may be corrupt, so a retry starts clean rather than trying
   // to resume onto a file we no longer trust.
-  if (item.filePath) await fsp.rm(item.filePath, { force: true }).catch(() => {});
+  await discardPartial(item.filePath);
   await downloadsDb.updateDownload(id, { receivedBytes: 0, filePath: "", error: "" });
   return resume(id);
 };
@@ -706,7 +784,7 @@ const remove = async (id, { deleteFile = false } = {}) => {
   await cancel(id).catch(() => {});
   const item = await downloadsDb.getDownload(id);
   if (deleteFile && item?.filePath) {
-    await fsp.rm(item.filePath, { force: true }).catch(() => {});
+    await discardPartial(item.filePath);
   }
   await downloadsDb.removeDownload(id);
   emit("download-removed", { id });
@@ -751,10 +829,38 @@ const scoreFileAgainstItem = (fileName, item) => {
   return score;
 };
 
-const adoptFile = async (filePath) => {
+// Windows paths compare case-insensitively; elsewhere case is significant.
+const samePath = (a, b) => {
+  const norm = (p) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+  return norm(a) === norm(b);
+};
+
+// An explicit selection takes priority over a guessed filename match. Check
+// again after the picker closes because the row could have been canceled.
+const adoptNextFile = async (filePath, selectedId) => {
   const candidates = await downloadsDb.listAwaitingFile();
   if (candidates.length === 0) return null;
   const fileName = path.basename(filePath);
+
+  // The watched folder is also where Atlas writes its own downloads, under
+  // their final names. A file some row already points at is that row's, even
+  // half-written or paused; handing it to a title-matched waiting item gave one
+  // file two owners, and removing either deleted the other's data (#497).
+  const rows = await downloadsDb.listDownloads({ includeFinished: true });
+  const owned = rows.some((row) => row.id !== selectedId && row.filePath && samePath(row.filePath, filePath));
+  if (selectedId !== null) {
+    const selected = rows.find((row) => row.id === selectedId);
+    if (selected?.state !== "awaiting_file") return null;
+    try {
+      if (owned) throw new Error("Another download is already using this file.");
+      const ready = await finishFile(selectedId, filePath, undefined, { manual: true });
+      return ready?.id ?? null;
+    } catch (error) {
+      await setState(selectedId, "awaiting_file", { error: error.message });
+      throw error;
+    }
+  }
+  if (owned) return null;
 
   let best = null;
   let bestScore = 0;
@@ -776,6 +882,15 @@ const adoptFile = async (filePath) => {
   const stat = await fsp.stat(filePath).catch(() => null);
   await finishFile(best.id, filePath, stat?.size || 0);
   return best.id;
+};
+
+// The picker and watcher can both see the same file before verification
+// records its owner. Serialize those checks so only one row can claim it.
+let adoptionTail = Promise.resolve();
+const adoptFile = (filePath, selectedId = null) => {
+  const job = adoptionTail.then(() => adoptNextFile(filePath, selectedId));
+  adoptionTail = job.catch(() => {});
+  return job;
 };
 
 // Files still being written must be left alone until their size stops changing.
@@ -846,6 +961,8 @@ const start = async () => {
 };
 
 module.exports = {
+  downloadPath,
+  assertDownloadPath,
   configure,
   setItemState,
   start,

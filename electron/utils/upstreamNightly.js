@@ -1,6 +1,7 @@
 'use strict'
 
 const axios = require('axios')
+const { owner, repo } = require('../config/upstreamRepo.json')
 
 // A published, installable Windows nightly is actionable; drafts and builds
 // still uploading their installer/manifest must not generate a notification.
@@ -22,14 +23,14 @@ function nightlyNotice(releases, lastSeenTag) {
     // ponytail: count catch-up releases in the latest 100 only; older history
     // still produces a latest-release notice, never an invented exact count.
     count: seenIndex > 0 ? seenIndex : null,
-    url: `https://github.com/The-Nautilus-Society/Atlas/releases/tag/${encodeURIComponent(latest.tag_name)}`,
+    url: `https://github.com/${owner}/${repo}/releases/tag/${encodeURIComponent(latest.tag_name)}`,
   }
 }
 
 // This read-only request must never change electron-updater's selected feed or
 // pending installer. A failed request leaves the notification receipt intact.
 async function fetchNightlyNotice(lastSeenTag) {
-  const { data } = await axios.get('https://api.github.com/repos/The-Nautilus-Society/Atlas/releases', {
+  const { data } = await axios.get(`https://api.github.com/repos/${owner}/${repo}/releases`, {
     params: { per_page: 100 },
     timeout: 15000,
     headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Atlas-Fork-Upstream-Check' },

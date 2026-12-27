@@ -106,7 +106,7 @@ const TopNav = ({
             )}
           </>
         )
-        const stateClassName = isActive ? 'nav-glow bg-accent text-white active' : 'text-text hover:bg-tertiary'
+        const stateClassName = isActive ? 'nav-glow bg-tertiary text-accent active' : 'text-text hover:bg-tertiary'
         const effectClassName = isAbout ? 'header-icon-button text-text' : `group btn-shadow btn-glow transition-colors ${stateClassName}`
         const buttonClassName = `flex items-center justify-center gap-1.5 rounded-buttonTheme ${
           showText ? 'h-8 px-2.5' : 'w-8 h-8'

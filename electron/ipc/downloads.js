@@ -236,12 +236,27 @@ function registerDownloadsHandlers(ctx = {}) {
       const result = await plugin.probe(url, credentialStore.getCredentials(plugin.id));
       if (!result?.ok) return { ok: false, error: result?.error || "Could not read this folder" };
       if (result.choices) return { ok: true, choices: result.choices };
+      // Show a file share by its archive name so the user can confirm the build.
+      if (result.isFileShare) {
+        return { ok: true, choices: [{ name: result.fileName, size: result.fileSize, directUrl: result.directUrl }] };
+      }
       // Single file: hand the direct URL back so the modal queues it without
       // a second probe spending guest budget.
       return { ok: true, directUrl: result.directUrl, fileName: result.fileName, fileSize: result.fileSize };
     } catch (err) {
       return { ok: false, error: err.message || String(err) };
     }
+  });
+
+  // Renderer-only prompt gates explain why a verified archive can sit idle.
+  // Only fixed stage names and queue IDs belong in the persistent support log.
+  ipcMain.handle("downloads-trace-prompt", (_event, { id, stage } = {}) => {
+    if (Number.isSafeInteger(id) && [
+      "prompt-queued", "manual-install-required", "prompt-config-unavailable",
+      "app-modal", "another-install", "install-dialog", "opening-prompt",
+      "manual-request", "prompt-dequeued", "awaiting-folder", "awaiting-structure",
+      "awaiting-confirmation", "prompt-closed", "prompt-hidden",
+    ].includes(stage)) appLog.write("download-install", { id, stage });
   });
 
   // Version suggestion for the install prompt. Lives here rather than in the
@@ -538,20 +553,10 @@ function registerDownloadsHandlers(ctx = {}) {
       if (picked.canceled || !picked.filePaths?.length) {
         return { success: false, canceled: true };
       }
-      const filePath = picked.filePaths[0];
-      await downloadsDb.updateDownload(id, {
-        filePath,
-        fileName: path.basename(filePath),
-        source: "manual",
-      });
-      // Reuse the normal completion path so a manually attached file goes through
-      // the same verify -> extract -> attach steps as a fetched one.
-      const adopted = await manager.adoptFile(filePath);
-      if (adopted == null) {
-        // The matcher is conservative and may not tie the file to this item, but
-        // the user explicitly chose it, so force it through.
-        await manager.retry(id).catch(() => {});
-      }
+      // The picker already identifies the row. Retrying a failed match
+      // would delete a manually downloaded file from the watched folder.
+      const adopted = await manager.adoptFile(picked.filePaths[0], item.id);
+      if (adopted == null) return { success: false, error: "This download is no longer waiting for a file." };
       await broadcastSummary();
       return { success: true };
     } catch (err) {

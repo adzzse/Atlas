@@ -2,6 +2,7 @@
 
 const dbModule = require('./index')
 const { formatCatalogRef } = require('../library/catalogRef')
+const { f95ArtworkKeys } = require('./mediaSources')
 const getDb = () => dbModule.db
 
 const normalizeId = (value) => {
@@ -132,7 +133,13 @@ const mapWishlistRow = (row = {}) => {
   const tags = firstText(row.current_f95_tags, row.current_lewdcorner_tags, row.tags, row.current_atlas_tags, row.current_steam_tags)
   const overview = firstText(row.current_overview, row.overview)
   const latestVersion = firstText(row.current_latest_version, row.latest_version)
-  const bannerUrl = firstText(row.banner_url, row.current_f95_banner, row.current_lewdcorner_banner, row.current_steam_header, row.current_steam_hero, row.current_atlas_banner_wide, row.current_atlas_banner)
+  // A saved F95 snapshot should not pin old URLs after AtlasDB sync. Keep
+  // the actual provider choice when the saved art is from another source.
+  const refreshedBanner = f95ArtworkKeys(row.banner_url).length ? row.current_f95_banner : null
+  const savedPreviews = String(row.preview_urls || '').split(',').map(url => url.trim()).filter(Boolean)
+  const refreshedPreviews = savedPreviews.length && savedPreviews.every(url => f95ArtworkKeys(url).length)
+    ? row.current_f95_screens : null
+  const bannerUrl = firstText(refreshedBanner, row.banner_url, row.current_f95_banner, row.current_lewdcorner_banner, row.current_steam_header, row.current_steam_hero, row.current_atlas_banner_wide, row.current_atlas_banner)
   const source = firstText(
     row.source,
     f95Id ? 'f95' : '',
@@ -143,6 +150,7 @@ const mapWishlistRow = (row = {}) => {
 
   return {
     wishlist_id: row.wishlist_id,
+    localRecordId: row.local_record_id ?? null,
     record_id: `wishlist:${row.wishlist_id}`,
     // record_id above is a wishlist handle, not a library record and not a
     // `catalog:` ref, so downloads-install could resolve neither and refused
@@ -178,6 +186,7 @@ const mapWishlistRow = (row = {}) => {
     rating: firstText(row.current_rating, row.current_lewdcorner_rating, row.rating) || null,
     likes: firstText(row.current_likes, row.current_lewdcorner_likes) || null,
     views: firstText(row.current_views, row.current_lewdcorner_views) || null,
+    thread_updated: firstText(row.current_thread_updated, row.current_lewdcorner_thread_updated) || null,
     lewdcornerRating: firstText(row.current_lewdcorner_rating) || null,
     lewdcornerLikes: firstText(row.current_lewdcorner_likes) || null,
     lewdcornerViews: firstText(row.current_lewdcorner_views) || null,
@@ -206,7 +215,7 @@ const mapWishlistRow = (row = {}) => {
     atlas_banner_wide: firstText(row.current_atlas_banner_wide) || null,
     atlas_banner: firstText(row.current_atlas_banner) || null,
     atlas_logo: firstText(row.current_atlas_logo) || null,
-    preview_urls: firstText(row.preview_urls, row.current_atlas_previews, row.current_f95_screens, row.current_lewdcorner_screens) || null,
+    preview_urls: firstText(refreshedPreviews, row.preview_urls, row.current_atlas_previews, row.current_f95_screens, row.current_lewdcorner_screens) || null,
     flagged_at: row.flagged_at,
     date_added: row.flagged_at,
     dateAdded: row.flagged_at,
@@ -256,9 +265,9 @@ const wishlistHydratedSelect = `
     atlas_data.previews AS current_atlas_previews,
     f95_zone_data.site_url AS current_site_url,
     f95_zone_data.tags AS current_f95_tags,
+    f95_zone_data.rating AS current_rating,
     f95_zone_data.likes AS current_likes,
     f95_zone_data.views AS current_views,
-    COALESCE(f95_zone_data.rating, lewdcorner_data.rating) AS current_rating,
     f95_zone_data.banner_url AS current_f95_banner,
     f95_zone_data.screens AS current_f95_screens,
     lewdcorner_data.site_url AS current_lewdcorner_site_url,
@@ -543,8 +552,16 @@ const toggleWishlistEntry = async (entry = {}) => {
 const getWishlistEntries = () => {
   return new Promise((resolve, reject) => {
     getDb().all(
-      `${wishlistHydratedSelect}
-       ORDER BY wishlist_entries.flagged_at DESC, wishlist_entries.title COLLATE NOCASE ASC`,
+      // Older snapshots can outlive an install. Supply the Library detail ID while
+      // preserving the wishlist handle for removal and other wishlist actions.
+      `SELECT saved.*, COALESCE(
+         (SELECT MIN(record_id) FROM atlas_mappings WHERE atlas_id = saved.current_atlas_id),
+         (SELECT MIN(record_id) FROM f95_zone_mappings WHERE f95_id = saved.current_f95_id),
+         (SELECT MIN(record_id) FROM lewdcorner_mappings WHERE lc_id = saved.current_lc_id),
+         (SELECT MIN(record_id) FROM steam_mappings WHERE steam_id = saved.current_steam_id)
+       ) AS local_record_id
+       FROM (${wishlistHydratedSelect}) AS saved
+       ORDER BY saved.flagged_at DESC, saved.title COLLATE NOCASE ASC`,
       [],
       (err, rows) => {
         if (err) reject(err)

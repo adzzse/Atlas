@@ -6,9 +6,11 @@
 // overrides join changes).
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import Module from 'node:module'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { waitForSchema, closeFixture } from './sqlite-fixture.js'
 
 const dbIndex = require('../electron/db/index')
 const { addGame, updateGame, getGameOverrides, clearGameOverrides } = require('../electron/db/games')
@@ -17,19 +19,153 @@ const { validateGameMetadataOverrides } = require('../electron/db/repair')
 
 let tmpDir
 
-// initializeDatabase runs several CREATE TABLE + ALTER statements on the
-// callback queue; give them a tick to settle before we use the connection.
-const settle = () => new Promise((r) => setTimeout(r, 300))
-
 beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-edit-test-'))
   dbIndex.initializeDatabase(tmpDir)
-  await settle()
+  await waitForSchema(dbIndex.db, 'SELECT record_id FROM games LIMIT 0')
 })
 
 afterAll(async () => {
-  try { dbIndex.db && dbIndex.db.close() } catch { /* ignore */ }
-  try { fs.rmSync(tmpDir, { recursive: true, force: true }) } catch { /* ignore */ }
+  await closeFixture(dbIndex.db, tmpDir)
+})
+
+it('#224 groups a new Steam season by its unique F95 mapping even when the labels match', async () => {
+  const { getImportRecordStatus } = require('../electron/db/atlas')
+  const { addVersion } = require('../electron/db/versions')
+  const { addSteamMapping } = require('../electron/db/steam')
+  const recordId = await addGame({ title: 'Tune in to the Show', creator: 'QA', engine: 'Unknown' })
+  const mapThread = id => new Promise((resolve, reject) => {
+    dbIndex.db.run('INSERT INTO f95_zone_mappings (record_id, f95_id) VALUES (?, ?)',
+      [id, 108168], err => err ? reject(err) : resolve())
+  })
+  await mapThread(recordId)
+  await addSteamMapping(recordId, 111)
+  await addVersion({ version: '1.0', source: 'steam', sourceAppId: 111 }, recordId)
+  const season = { steamId: 3588140, f95Id: 108168, version: '1.0', title: 'Tune in to the Show Part 2' }
+  expect(await getImportRecordStatus(season)).toMatchObject({ status: 'steamVersion', recordId })
+
+  const other = await addGame({ title: 'Another local edition', creator: 'QA', engine: 'Unknown' })
+  await mapThread(other)
+  expect(await getImportRecordStatus(season)).toMatchObject({ status: 'new', recordId: null })
+  await addVersion({ version: 'Part 2', source: 'steam', sourceAppId: 3588140 }, recordId)
+  expect(await getImportRecordStatus({ ...season, version: 'Part 2' }))
+    .toMatchObject({ status: 'alreadyImported', recordId })
+})
+
+it.each([
+  ['local EXE', 501, 'Game.exe', 'new'],
+  ['Galaxy only', 502, '', 'new'],
+  ['Galaxy reimport', 503, '', 'alreadyImported'],
+  ['Galaxy repair', 504, '', 'repairPath'],
+])('bulk GOG import keeps the product and real launch path for %s', async (_, gogId, name, scanStatus) => {
+  const versions = require('../electron/db/versions')
+  const { getImportRecordStatus } = require('../electron/db/atlas')
+  const folder = fs.mkdtempSync(path.join(tmpDir, 'gog-'))
+  const execPath = name ? path.join(folder, name) : ''
+  if (name) fs.writeFileSync(execPath, 'dummy')
+  const row = {
+    title: 'Product ' + gogId, creator: 'QA', engine: 'Unknown', version: 'GOG',
+    sourceType: 'gog', gogId, folder, folderSize: 1, execPath, exec_path: execPath,
+    selectedValue: name || 'gog', executables: [{ key: name || 'gog', value: name || 'Launch via GOG' }],
+  }
+  const forceReimport = scanStatus === 'alreadyImported'
+  row.scanStatus = scanStatus
+  if (scanStatus !== 'new') {
+    row.existingRecordId = await addGame(row)
+    // The sibling shares both the install directory and the generic scanner label.
+    await versions.addVersion({ version: 'GOG', folder, source: 'gog', sourceAppId: '900' }, row.existingRecordId)
+    await versions.addVersion({ version: 'GOG', folder, execPath: path.join(folder, 'Launch via GOG') }, row.existingRecordId)
+  }
+
+  // Exercise the real bulk handler and SQLite writers without a window or live enrichment.
+  const handlers = new Map()
+  const load = Module._load
+  const importer = require.resolve('../electron/ipc/importer')
+  const cached = require.cache[importer]
+  try {
+    delete require.cache[importer]
+    Module._load = function (request, ...args) {
+      if (request === 'electron') return { ipcMain: { handle: (key, handler) => handlers.set(key, handler) } }
+      if (request === '../scanners/gogscanner') return { fetchAndStoreGogData: async () => {} }
+      return load.call(this, request, ...args)
+    }
+    require(importer)({
+      ...versions, addGame, db: dbIndex.db, dataDir: tmpDir, appConfig: {},
+      mainWindow: { isDestroyed: () => false, webContents: { send() {}, isDestroyed: () => false } },
+    })
+  } finally {
+    Module._load = load
+    delete require.cache[importer]
+    if (cached) require.cache[importer] = cached
+  }
+  const [result] = await handlers.get('import-games')({}, { games: [row], forceReimport })
+  expect(result.success, result.error).toBe(true)
+  expect(result.version).toBe(scanStatus === 'new' ? 'GOG' : 'GOG (2)')
+  if (scanStatus !== 'new') {
+    expect(await versions.getVersionForRecord(result.recordId, 'GOG')).toMatchObject({ source_app_id: '900' })
+  }
+  expect(await versions.getVersionForRecord(result.recordId, result.version)).toMatchObject({
+    source: 'gog', source_app_id: String(gogId), game_path: folder, exec_path: execPath, isInstalled: true,
+  })
+  expect(await getImportRecordStatus(row)).toMatchObject({ status: 'alreadyImported', recordId: result.recordId })
+})
+
+it('replacing a version records its GOG product as a pair and keeps it through path edits', async () => {
+  const { addVersion, getVersionForRecord, updateVersion } = require('../electron/db/versions')
+  const recordId = await addGame({ title: 'Replacement', creator: 'QA', engine: 'Unknown' })
+  await addVersion({ version: 'Local', folder: tmpDir, folderSize: 1 }, recordId)
+  const version = { version: 'GOG', game_path: tmpDir, exec_path: '' }
+  await updateVersion({ ...version, previousVersion: 'Local', source: 'gog', sourceAppId: '506' }, recordId)
+  expect(await getVersionForRecord(recordId, 'GOG')).toMatchObject({ source: 'gog', source_app_id: '506' })
+  await updateVersion({ ...version, sourceAppId: '507' }, recordId)
+  expect(await getVersionForRecord(recordId, 'GOG')).toMatchObject({ source: 'gog', source_app_id: '506' })
+})
+
+it('a Galaxy-only installation is recognized on rescan and does not install its siblings', async () => {
+  const { addVersion, getGames } = require('../electron/db/versions')
+  const { addGogMapping } = require('../electron/db/gog')
+  const { getImportRecordStatus } = require('../electron/db/atlas')
+  const recordId = await addGame({ title: 'Mixed library', creator: 'QA', engine: 'Unknown' })
+  const folder = fs.mkdtempSync(path.join(tmpDir, 'galaxy-'))
+  await addGogMapping(recordId, 505)
+  await addVersion({ folder, version: 'GOG', source: 'gog', sourceAppId: '505', folderSize: 1 }, recordId)
+  await addVersion({ version: 'Local', folder: '', execPath: '' }, recordId)
+  const row = { folder, version: 'GOG', sourceType: 'gog', gogId: 505, selectedValue: 'gog' }
+  expect.soft(await getImportRecordStatus(row)).toMatchObject({ status: 'alreadyImported', recordId })
+  const games = await getGames(tmpDir, true)
+  expect(games.find(game => game.record_id === recordId).versions.map(v => v.version)).toEqual(['GOG'])
+})
+
+it('Galaxy uses the selected GOG product before the title mapping', async () => {
+  const { addGogMapping } = require('../electron/db/gog')
+  const recordId = await addGame({ title: 'Two products', creator: 'QA', engine: 'Unknown' })
+  await addGogMapping(recordId, 601)
+  const opened = []
+  const games = require.resolve('../electron/ipc/games')
+  const cached = require.cache[games]
+  const load = Module._load
+  try {
+    delete require.cache[games]
+    Module._load = function (request, ...args) {
+      if (request === 'electron') return {
+        shell: { openExternal: url => opened.push(url) }, BrowserWindow: { getAllWindows: () => [] },
+      }
+      return load.call(this, request, ...args)
+    }
+    const { launchGame } = require(games)
+    await launchGame({ recordId, source: 'gog', sourceAppId: '602', gamePath: '/steamapps/common/Game' })
+    await launchGame({ recordId, source: 'gog' })
+    await launchGame({ recordId, version: 'GOG (2)', source: null })
+    for (const source of ['local', null]) {
+      await expect(launchGame({ recordId, source, version: 'Local', execPath: path.join(tmpDir, 'missing.exe') }))
+        .rejects.toThrow('Executable not found')
+    }
+    expect(opened).toEqual(['goggalaxy://openGameView/602', 'goggalaxy://openGameView/601', 'goggalaxy://openGameView/601'])
+  } finally {
+    Module._load = load
+    delete require.cache[games]
+    if (cached) require.cache[games] = cached
+  }
 })
 
 describe('editing a game', () => {
