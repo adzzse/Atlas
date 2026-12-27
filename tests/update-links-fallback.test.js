@@ -129,6 +129,22 @@ describe('f95 challenge fallback', () => {
       'Fixed saves',
     ],
     [
+      '<b>Changelog</b><br>' + spoiler('', '<ul><li>First release</li></ul>') +
+        '<br><b>Developer\'s note</b><br>' + spoiler('', 'Thanks for playing') +
+        '<div><b>Download</b><br>Win: Mirror</div>',
+      '• First release',
+    ],
+    [
+      '<b>Changelog</b><br>' + spoiler('', 'Fixed the checkpoint') +
+        '<div>Message from the team</div><br>Thank you!',
+      'Fixed the checkpoint',
+    ],
+    [
+      '<b>Changelog</b><br>Check the <b>Downloads</b> page for the new build.<br>' +
+        '<div>Developer’s Note</div>' + spoiler('', 'Thanks for playing'),
+      'Check the Downloads page for the new build.',
+    ],
+    [
       '<b>Change log:</b><br><b>v3.0</b><br>Current notes<br>' +
         spoiler('Changelog v2.0', 'Earlier notes') +
         spoiler('Installation', 'Unpack here') +
@@ -153,13 +169,43 @@ describe('f95 challenge fallback', () => {
     expect(fetchThread).toHaveBeenCalledOnce()
   })
 
+  it('returns the whole Overview even when the title and sentences are bold', async () => {
+    installStubs()
+    const updateLinks = fresh('../electron/ipc/updateLinks.js')
+    const html = f95page('true',
+      '<div style="text-align: center"><b>Overview:</b><br>' +
+      'In <b>Gatekeeper 17</b>, choose who passes the gate.<br>' +
+      '<b>Every decision counts.</b><br><i>Remember your first shift.</i></div>' +
+      '<div><b>Thread Updated:</b> 2026-12-27</div>' +
+      '<b>Changelog</b><br>' + spoiler('', 'First release') + bodyWithMega)
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => html })))
+
+    const result = await updateLinks.getUpdateLinks('308445')
+    expect(result.overview).toBe(
+      'In Gatekeeper 17, choose who passes the gate.\nEvery decision counts.\nRemember your first shift.',
+    )
+    expect(result.changelog).toBe('First release')
+  })
+
   it('keeps a successful Update snapshot across restart and replaces it after a successful refresh', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-f95-changelog-'))
     const dbModule = require('../electron/db/index.js')
     const close = () => new Promise((resolve, reject) => dbModule.db.close(err => err ? reject(err) : resolve()))
+    const legacy = new (require('sqlite3').Database)(path.join(dataDir, 'data.db'))
+    try {
+      await new Promise((resolve, reject) => legacy.exec(`
+        CREATE TABLE f95_changelog_cache (
+          f95_id INTEGER PRIMARY KEY, changelog TEXT NOT NULL, version TEXT NOT NULL, fetched_at INTEGER NOT NULL
+        );
+        INSERT INTO f95_changelog_cache VALUES (308445, 'Legacy notes', 'v1.0', 123);
+      `, err => err ? reject(err) : resolve()))
+    } finally {
+      await new Promise((resolve, reject) => legacy.close(err => err ? reject(err) : resolve()))
+    }
     dbModule.initializeDatabase(dataDir)
     const { handlers } = installStubs({ dbModule })
-    const release = f95page('true', spoiler('Changelog', '<b>v2.0</b><br>Older notes') + bodyWithMega)
+    const release = f95page('true', '<b>Overview:</b><br>The whole description<br>' +
+      spoiler('Changelog', '<b>v2.0</b><br>Older notes') + bodyWithMega)
     const freshPost = f95page('true', bodyWithMega)
     const fetchThread = vi.fn()
       .mockResolvedValueOnce({ ok: true, text: async () => release })
@@ -170,6 +216,9 @@ describe('f95 challenge fallback', () => {
     try {
       fresh('../electron/ipc/updateLinks.js')()
       const params = { threadId: '308445' }
+      expect(await handlers.get('f95-changelog-cache-get')(null, params)).toEqual({
+        overview: null, changelog: 'Legacy notes', version: 'v1.0', fetchedAt: 123,
+      })
       expect(await handlers.get('update-links-get')(null, params)).toMatchObject({ ok: true, changelogSaved: true })
       await close()
       dbModule.initializeDatabase(dataDir)
@@ -178,7 +227,8 @@ describe('f95 challenge fallback', () => {
       const update = handlers.get('update-links-get')
       const snapshot = await read(null, params)
       expect(snapshot).toEqual({
-        changelog: 'v2.0\nOlder notes', version: 'v21.0.0 wip.8194', fetchedAt: expect.any(Number),
+        overview: 'The whole description', changelog: 'v2.0\nOlder notes',
+        version: 'v21.0.0 wip.8194', fetchedAt: expect.any(Number),
       })
       expect(fetchThread).toHaveBeenCalledOnce()
 

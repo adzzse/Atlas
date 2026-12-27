@@ -15,6 +15,8 @@ const versionLabel = value => String(value || '').trim().toLowerCase()
 // Recheck same-version edits daily. Briefly reuse a recent download even if
 // the catalog and the thread disagree about the version.
 function shouldRefreshChangelog(snapshot, latestVersion) {
+  // Reparse snapshots from before About included the thread overview.
+  if (snapshot.overview === null) return true
   const age = Date.now() - snapshot.fetchedAt
   const saved = versionLabel(snapshot.version)
   const latest = versionLabel(latestVersion)
@@ -80,11 +82,10 @@ export default function InfoPanel({ game, selectedVersion, latestVersion, isUpda
   const { src: capsuleUrl, failed: capsuleFailed } = useImageFallback(capsuleChain)
   const showCapsule = (appid || gog) && capsuleUrl && !capsuleFailed
 
-  const description = htmlToText(game.overview)
   const localChangelog = htmlToText(game.changelog)
   const readCached = globalThis.window?.electronAPI?.getCachedF95Changelog
   const request = globalThis.window?.electronAPI?.updateLinksGet
-  const threadId = !localChangelog && request ? (game.f95_id || game.f95Id) : null
+  const threadId = request && (!localChangelog || !game.has_local_overview) ? (game.f95_id || game.f95Id) : null
   const [f95Result, setF95Result] = useState(null)
 
   // About mounts on demand. Render the saved snapshot before any network
@@ -109,7 +110,7 @@ export default function InfoPanel({ game, selectedVersion, latestVersion, isUpda
         const result = await request(snapshot ? { threadId, force: true } : { threadId })
         if (stale) return
         if (result?.ok) {
-          setF95Result({ threadId, changelog: result.changelog, version: result.version, status: '' })
+          setF95Result({ threadId, overview: result.overview, changelog: result.changelog, version: result.version, status: '' })
           return
         }
         if (['NO_SESSION', 'NOT_LOGGED_IN'].includes(result?.code)) {
@@ -126,8 +127,10 @@ export default function InfoPanel({ game, selectedVersion, latestVersion, isUpda
   }, [latestVersion, readCached, request, threadId])
 
   const currentF95 = f95Result?.threadId === threadId ? f95Result : null
+  // A thread overview repairs truncated catalog text without masking local edits.
+  const description = (!game.has_local_overview && currentF95?.overview) || htmlToText(game.overview)
   const changelog = localChangelog || currentF95?.changelog
-  const changelogStatus = threadId && (currentF95 ? currentF95.status : 'Loading changelog from F95zone…')
+  const changelogStatus = !localChangelog && threadId && (currentF95 ? currentF95.status : 'Loading changelog from F95zone…')
 
   // Nothing to show -> render nothing (keeps the page tight for sparse records).
   if (!showCapsule && !description && !changelog && !changelogStatus && !isUpdateAvailable) return null

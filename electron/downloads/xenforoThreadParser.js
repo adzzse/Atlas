@@ -12,9 +12,9 @@
 // - LC: the direct URL can be decoded offline without pre-view minting
 //
 // This is deliberately NOT a full port. The scraper also extracts title,
-// prefixes, rating, tags, overview, screenshots and external store ids - all
-// of which Atlas already has from the catalog. F95 changelogs travel here too
-// because the catalog does not include them and we already have the first post.
+// prefixes, rating, tags, screenshots and external store ids. The F95 About
+// panel reads the overview and changelog here because the catalog can truncate
+// the overview and does not include the changelog.
 //
 // KEEP IN SYNC with f95_detail.py and lc_detail.py. The four-bucket machine
 // below (downloads / patches / extras / translations) comes from f95_detail.py,
@@ -596,13 +596,14 @@ function versionFromTitle(title) {
 }
 
 const CHANGELOG_TITLE = /^(?:changes?[\s-]*logs?|version history)(?:[ \t]+((?:v(?:ersion)?\s*)?\d+(?:\.\d+)*[a-z]?))?\s*:?\s*$/i;
-const POST_SECTION = /^(?:overview|developer notes?|install(?:ation)?(?: instructions)?|downloads?(?: links?)?|screens(?:hots)?|previews?|extras?|patches|translations?)\s*:?\s*$/i;
+const OVERVIEW_TITLE = /^overview\s*:?\s*$/i;
+const POST_SECTION = /^(?:dev(?:eloper)?(?:['’]s)? notes?|thread updated|release date|developer|publisher|censored|version|os|language|genre|tags|install(?:ation)?(?: instructions)?|downloads?(?: links?)?|screens(?:hots)?|previews?|extras?|patches|translations?)\s*:?\s*$/i;
 const STORY_BUILD = /^(?:(?:chapter|season|episode)\s+\d+\b|side story\s*[-:])/i;
 const SPOILER_TITLE = /<span\b[^>]*\bbbCodeSpoiler-button-title\b[^>]*>([\s\S]*?)<\/span>/i;
 
 // Keep version line breaks and labels from nested spoilers when flattening
 // the forum markup for the plain-text renderer.
-function changelogText(html) {
+function postSectionText(html) {
   return html
     .replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
     .replace(/<button\b[^>]*>([\s\S]*?)<\/button>/gi, (_, button) => {
@@ -619,48 +620,84 @@ function changelogText(html) {
     .trim();
 }
 
-// Inline headings and named spoilers can coexist in the same post. Process
-// them in post order and skip markers inside a spoiler we already consumed.
-function extractChangelog(body) {
-  const markers = [];
+// Formatting tags can appear anywhere in a sentence. Match section labels
+// against a rendered line, or against its prefix when it includes a colon.
+function postHeadings(body) {
+  const headings = [];
+  const lineBreaks = /<\/?(?:br|div|p|h[1-6]|ul|ol|li|hr)\b[^>]*>|$/gi;
+  let start = 0;
+  for (const boundary of body.matchAll(lineBreaks)) {
+    const line = body.slice(start, boundary.index);
+    const prefix = line.match(/^((?:<[^>]*>|[^<:])+):/);
+    const label = stripTags(prefix ? prefix[1] : line);
+    const type = postSectionType(label);
+    if (type) {
+      headings.push({
+        index: start,
+        start: prefix ? start + prefix[0].length : boundary.index,
+        type,
+        version: label.match(CHANGELOG_TITLE)?.[1],
+      });
+    }
+    start = boundary.index + boundary[0].length;
+  }
+  return headings;
+}
+
+// Both a visible heading and a spoiler's title can name a section.
+function postSectionType(label) {
+  if (CHANGELOG_TITLE.test(label)) return "changelog";
+  if (OVERVIEW_TITLE.test(label)) return "overview";
+  return POST_SECTION.test(label) ? "divider" : null;
+}
+
+// A bare spoiler directly under a heading belongs to that section. Its
+// closing div bounds the text even if the next heading is unfamiliar.
+function extractPostSections(body) {
+  const markers = postHeadings(body);
   const spoilers = /<button\b[^>]*\bbbCodeSpoiler-button\b[^>]*>([\s\S]*?)<\/button>\s*<div\b[^>]*\bbbCodeSpoiler-content\b[^>]*>/gi;
   for (const opening of body.matchAll(spoilers)) {
     const label = stripTags(opening[1].match(SPOILER_TITLE)?.[1]);
-    const title = label.match(CHANGELOG_TITLE);
-    if (!title && !POST_SECTION.test(label)) continue;
     const start = opening.index + opening[0].length;
-    markers.push({ index: opening.index, start, end: findDivEnd(body, start), divider: !title, version: title?.[1] });
+    markers.push({
+      index: opening.index, start, end: findDivEnd(body, start),
+      type: postSectionType(label), version: label.match(CHANGELOG_TITLE)?.[1], anonymous: !label,
+    });
   }
 
-  const headings = /<(b|strong|h[1-6])\b[^>]*>([\s\S]*?)<\/\1>|<span\b[^>]*>([^<]*)<\/span>|(?:^|<br\s*\/?>)\s*([a-z][a-z \t-]*:?)\s*(?=<br\s*\/?>)/gi;
-  for (const heading of body.matchAll(headings)) {
-    const label = stripTags(heading[2] ?? heading[3] ?? heading[4]);
-    const title = label.match(CHANGELOG_TITLE);
-    if (!title && !POST_SECTION.test(label)) continue;
-    markers.push({ index: heading.index, start: heading.index + heading[0].length, divider: !title, version: title?.[1] });
-  }
-
-  const sections = [];
+  const sections = { overview: [], changelog: [] };
+  // A named history can wrap version spoilers. Render their labels as part
+  // of the outer history and ignore their headings as section boundaries.
+  const append = ({ type, start, version }, end) => {
+    const text = postSectionText(body.slice(start, end));
+    if (text) sections[type].push(version && text.split("\n", 1)[0] !== version ? version + "\n" + text : text);
+  };
   let inline = null;
   let skipUntil = 0;
   for (const marker of markers.sort((a, b) => a.index - b.index)) {
     if (marker.index < skipUntil) continue;
-    if (inline) sections.push({ ...inline, end: marker.index });
-
     if (marker.end !== undefined) {
       skipUntil = marker.end;
-      if (!marker.divider) sections.push(marker);
-      inline = inline && !marker.divider ? { start: marker.end } : null;
+      if (!marker.type && !marker.anonymous) continue;
+      const attached = marker.anonymous && inline && !stripTags(body.slice(inline.start, marker.index));
+      if (attached) {
+        append({ ...inline, start: marker.start }, marker.end);
+      } else {
+        if (inline) append(inline, marker.index);
+        if (marker.type && marker.type !== "divider") append(marker, marker.end);
+      }
+      // Explicitly named versions can interrupt an ongoing inline changelog.
+      inline = inline?.type === "changelog" && marker.type === "changelog"
+        ? { type: "changelog", start: marker.end }
+        : null;
     } else {
-      inline = marker.divider ? null : marker;
+      if (inline) append(inline, marker.index);
+      inline = marker.type === "divider" ? null : marker;
     }
   }
-  if (inline) sections.push({ ...inline, end: body.length });
+  if (inline) append(inline, body.length);
 
-  return sections.map(({ start, end, version }) => {
-    const text = changelogText(body.slice(start, end).replace(/^(?:\s|<\/span>)*:\s*/i, ""));
-    return text && version && text.split("\n", 1)[0] !== version ? version + "\n" + text : text;
-  }).filter(Boolean).join("\n\n");
+  return { overview: sections.overview[0] || "", changelog: sections.changelog.join("\n\n") };
 }
 
 /**
@@ -672,7 +709,7 @@ function extractChangelog(body) {
  *   every existing caller is unaffected.
  * @returns {{downloads:Array, patches:Array, extras:Array, translations:Array,
  *            loggedIn:boolean|null, threadId:string|null, found:boolean,
- *            title:string, version:string, changelog?:string}}
+ *            title:string, version:string, overview?:string, changelog?:string}}
  */
 // Use the matching closing div so media from replies is not mistaken for title artwork.
 function firstPostBody(source, cfg) {
@@ -740,7 +777,7 @@ function parseThreadDownloads(html, site = "f95") {
   const body = firstPostBody(post, cfg);
   if (body === null) return out;
   out.found = true;
-  if (cfg === SITES.f95) out.changelog = extractChangelog(body);
+  if (cfg === SITES.f95) Object.assign(out, extractPostSections(body));
 
   const buckets = {
     downloads: out.downloads,

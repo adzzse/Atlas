@@ -9,6 +9,7 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 ## Fork — unreleased
 
 ### Fixed
+- F95zone About reads the full overview through inline formatting and keeps changelogs separate from developer notes and download links.
 - Full client check can sync Browse install flags, report incomplete game deletions, and preview and remove leftover image cache.
 - Deleting a Library title removes its downloaded banners and previews even when their database entries are missing.
 - Full client check reports image cache left by deleted titles and resolves media paths consistently during check and repair.

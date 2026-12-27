@@ -88,6 +88,29 @@ test('About shows the changelog for the linked F95 thread', async () => {
   expect(screen.getByText('v2.0 Fixed saves').textContent).toBe('v2.0\nFixed saves')
 })
 
+test('About refreshes a pre-fix snapshot and replaces the truncated catalog description', async () => {
+  window.electronAPI.getCachedF95Changelog.mockResolvedValueOnce({
+    version: '', fetchedAt: Date.now(), overview: null, changelog: 'Old notes with download mirrors',
+  })
+  window.electronAPI.updateLinksGet.mockResolvedValueOnce({
+    ok: true, overview: 'In Gatekeeper 17, choose who passes the gate.', changelog: 'First release',
+  })
+  await renderGame({ f95Id: 42, overview: 'In' })
+  expect(window.electronAPI.updateLinksGet).toHaveBeenCalledWith({ threadId: 42, force: true })
+  expect(screen.getByText('In Gatekeeper 17, choose who passes the gate.')).toBeTruthy()
+  expect(screen.getByText('First release')).toBeTruthy()
+})
+
+test('About keeps the custom description when the thread has its own overview', async () => {
+  window.electronAPI.updateLinksGet.mockResolvedValueOnce({
+    ok: true, overview: 'Forum overview', changelog: 'First release',
+  })
+  await renderGame({ f95Id: 42, overview: 'My description', has_local_overview: 1 })
+  expect(screen.getByText('My description')).toBeTruthy()
+  expect(screen.queryByText('Forum overview')).toBeNull()
+  expect(screen.getByText('First release')).toBeTruthy()
+})
+
 test('About keeps the description available when F95 needs a sign-in', async () => {
   window.electronAPI.updateLinksGet.mockResolvedValueOnce({ ok: false, code: 'NO_SESSION' })
   await renderGame({ f95Id: 42, overview: 'Example description' })
