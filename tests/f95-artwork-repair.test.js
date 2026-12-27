@@ -25,7 +25,8 @@ const put = async (name, bytes, relative = `data/images/1/${name}.webp`) => {
 const run = (options) => processF95Artwork({ db, base, pace: async () => {}, canDownloadArtwork: async () => true, ...options })
 
 beforeEach(async () => {
-  base = await fs.mkdtemp(path.join(os.tmpdir(), 'atlas-art-repair-'))
+  // Match the path normalized by artwork repair when TEMP is a Windows short alias.
+  base = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'atlas-art-repair-')))
   db = new sqlite3.Database(':memory:')
   await exec(`
     CREATE TABLE games (record_id INTEGER PRIMARY KEY, is_favorite INTEGER);

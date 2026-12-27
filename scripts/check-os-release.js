@@ -10,7 +10,8 @@ const { publishPlatform } = require('./publish-os-release')
 
 const version = '0.9.18-nightly.580'
 function fixture(t, platform) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-publish-'))
+  // Windows may expose TEMP by its 8.3 alias. Use the canonical fixture path like a release build.
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'atlas-publish-')))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const write = (name, text) => fs.writeFileSync(path.join(dir, name), text)
   const primary = platform === 'windows' ? 'Atlas-Setup-' + version + '.exe' : 'Atlas.AppImage'
