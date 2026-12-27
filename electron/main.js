@@ -797,7 +797,7 @@ function configureAppUpdateBranch(branch, { resetStatus = false } = {}) {
   autoUpdater.channel = channel
   autoUpdater.setFeedURL({
     provider: 'github',
-    owner: normalizedBranch === 'fork' ? 'adzzse' : 'towerwatchman',
+    owner: normalizedBranch === 'fork' ? 'adzzse' : 'The-Nautilus-Society',
     repo: 'Atlas',
     channel,
   })

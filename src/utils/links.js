@@ -8,7 +8,7 @@
 export const LINKS = {
   steamCurator:
     'https://store.steampowered.com/curator/44473903-Atlas-Game-Manager/',
-  github: 'https://github.com/towerwatchman/Atlas',
+  github: 'https://github.com/The-Nautilus-Society/Atlas',
   discord: 'https://discord.gg/3rQhnq65U',
   // Stub: the GitHub wiki hasn't been created yet. Kept here as the single
   // place to update once the real help/docs destination exists.

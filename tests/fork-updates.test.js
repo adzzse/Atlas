@@ -44,8 +44,8 @@ describe('personal update channels', () => {
   })
 
   it.each([
-    ['stable', 'towerwatchman', 'latest', false, '0.9.8'],
-    ['nightly', 'towerwatchman', 'nightly', true, '0.9.9-nightly.494'],
+    ['stable', 'The-Nautilus-Society', 'latest', false, '0.9.8'],
+    ['nightly', 'The-Nautilus-Society', 'nightly', true, '0.9.9-nightly.494'],
     ['fork', 'adzzse', 'fork', true, '0.9.9-fork.1'],
   ])('routes %s to its own feed and installed-version baseline', (branch, owner, channel, prerelease, baseline) => {
     const ctx = updaterContext()

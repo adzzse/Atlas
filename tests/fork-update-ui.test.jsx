@@ -61,7 +61,7 @@ describe('Fork update UI', () => {
   })
 
   it('restores a missed upstream notice, acknowledges it, and never changes the updater', async () => {
-    const notice = { tag: 'v0.9.9-nightly.494', version: '0.9.9-nightly.494', count: 2, url: 'https://github.com/towerwatchman/Atlas/releases/tag/v0.9.9-nightly.494' }
+    const notice = { tag: 'v0.9.9-nightly.494', version: '0.9.9-nightly.494', count: 2, url: 'https://github.com/The-Nautilus-Society/Atlas/releases/tag/v0.9.9-nightly.494' }
     const api = bridge({ status: 'idle', branch: 'fork', upstreamNightly: notice })
     const { result } = renderHook(() => useAppUpdate(vi.fn()), { wrapper: ToastProvider })
     await screen.findByText('Upstream Nightly updated')

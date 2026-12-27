@@ -1,7 +1,9 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { createRequire } from 'node:module'
 
-const { nightlyNotice } = createRequire(import.meta.url)('../electron/utils/upstreamNightly')
+const require = createRequire(import.meta.url)
+const axios = require('axios')
+const { nightlyNotice, fetchNightlyNotice } = require('../electron/utils/upstreamNightly')
 
 // Match the GitHub release contract without depending on a network or user data.
 const release = (number, overrides = {}) => ({
@@ -14,11 +16,22 @@ const release = (number, overrides = {}) => ({
 })
 
 describe('independent upstream nightly notifications', () => {
+  it('fetches the upstream Nightly release list from the organization', async () => {
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({ data: [release(494)] })
+    try {
+      const notice = await fetchNightlyNotice('')
+      expect(get).toHaveBeenCalledWith('https://api.github.com/repos/The-Nautilus-Society/Atlas/releases', expect.any(Object))
+      expect(notice?.tag).toBe('v0.9.9-nightly.494')
+    } finally {
+      get.mockRestore()
+    }
+  })
+
   it('groups new releases after time offline and ignores API ordering', () => {
     const notice = nightlyNotice([release(491), release(494), release(493)], 'v0.9.9-nightly.491')
     expect(notice).toEqual({
       tag: 'v0.9.9-nightly.494', version: '0.9.9-nightly.494', count: 2,
-      url: 'https://github.com/towerwatchman/Atlas/releases/tag/v0.9.9-nightly.494',
+      url: 'https://github.com/The-Nautilus-Society/Atlas/releases/tag/v0.9.9-nightly.494',
     })
   })
 

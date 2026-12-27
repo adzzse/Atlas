@@ -557,7 +557,7 @@ const Interface = () => {
           </button>
         </div>
         <p className="text-xs opacity-50 mt-2">
-          Fork updates from adzzse/Atlas. Stable and Nightly update from towerwatchman/Atlas.
+          Fork updates from adzzse/Atlas. Stable and Nightly update from The-Nautilus-Society/Atlas.
           Fork checks every 30 minutes while Atlas runs; downloads and installs need your confirmation.
           Upstream Nightly notifications are always checked separately and never change your branch.
         </p>
