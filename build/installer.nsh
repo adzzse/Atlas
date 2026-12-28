@@ -21,13 +21,23 @@
 ; those looked like a fresh install and relocated to Program Files. This adopts
 ; the HKCU location when HKLM has none.
 !macro customInit
-  ; Old Atlas clients still launch this installer with --updated. Stop
-  ; before installSection calls uninstallOldVersion using a registry path.
-  ; /D is only the new target; it cannot constrain the old uninstaller.
   ${If} ${isUpdated}
-    MessageBox MB_OK|MB_ICONSTOP "Atlas in-app installer updates are paused to protect separate installations. No previous installation has been removed. Download the Windows ZIP from the GitHub release and follow the manual update instructions." /SD IDOK
-    SetErrorLevel 2
-    Quit
+    !ifdef ATLAS_FORK_NSIS_UPDATES
+      !insertmacro GetDParameter $3
+      ; Node quotes the whole /D argument for paths containing whitespace.
+      StrCpy $4 $3 1 -1
+      ${If} $4 == '"'
+        StrCpy $3 $3 -1
+      ${EndIf}
+      StrCpy $atlasRequestedDirectory $3
+      StrCpy $INSTDIR $3
+      !insertmacro verifyAtlasUpdateTarget
+      Return
+    !else
+      MessageBox MB_OK|MB_ICONSTOP "Atlas in-app installer updates are paused to protect separate installations. Download the Windows ZIP from the GitHub release and follow the manual update instructions." /SD IDOK
+      SetErrorLevel 2
+      Quit
+    !endif
   ${EndIf}
   ReadRegStr $0 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
   ${If} $0 == ""

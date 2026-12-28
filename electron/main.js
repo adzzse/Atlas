@@ -54,6 +54,7 @@ const ini = require('ini')
 
 const { isNewerVersion } = require('./utils/versionUtils')
 const { normalizeUpdateError, windowsUpdateBridgeError } = require('./utils/updateErrors')
+const { registeredNsisDirectory } = require('./update/windowsNsis')
 const { fetchNightlyNotice } = require('./utils/upstreamNightly')
 const { ensureSevenZipConfigured } = require('./utils/sevenZipDetect')
 const {
@@ -929,9 +930,30 @@ autoUpdater.logger = {
   debug: (m) => updaterLog('DEBUG', m),
 }
 
-// Do not set NSIS installDirectory. /D selects the new directory, but NSIS
-// independently resolves the registered old uninstaller and may erase a
-// different installation. Normal Windows in-app installer updates are blocked.
+// Only the Fork installer implements the same-directory guard. Re-read the
+// registration at activation because it may change while downloading.
+function getUpdateBlock() {
+  if (process.platform !== 'win32') return null
+  autoUpdater.installDirectory = null
+  if (app.isPackaged && getDefaultAppUpdateBranch() === 'fork' &&
+      activeAppUpdateBranch === 'fork' && /^\d+\.\d+\.\d+-fork\.\d+$/.test(updateInfo?.version)) {
+    const directory = registeredNsisDirectory(process.execPath)
+    if (directory) {
+      autoUpdater.installDirectory = directory
+      return null
+    }
+  }
+  return windowsUpdateBridgeError()
+}
+
+function reportUpdateBlock() {
+  const blocked = getUpdateBlock()
+  if (!blocked) return false
+  updateDownloaded = false
+  installAfterDownload = false
+  sendUpdateStatus({ ...blocked, status: 'error', version: updateInfo?.version }, 'windows-update-bridge-required')
+  return true
+}
 
 autoUpdater.on('checking-for-update', () => {
   console.log('Checking for updates...')
@@ -941,11 +963,7 @@ autoUpdater.on('update-available', (info) => {
   updateInfo = info
   updateDownloaded = false
   installAfterDownload = false
-  const blocked = windowsUpdateBridgeError()
-  if (blocked) {
-    sendUpdateStatus({ status: 'error', error: `Atlas ${info.version} is available. ${blocked.error}`, version: info.version, code: blocked.code, retryable: false }, 'windows-update-bridge-required')
-    return
-  }
+  if (reportUpdateBlock()) return
   sendUpdateStatus({ status: 'available', version: info.version }, 'update-available')
 })
 autoUpdater.on('update-not-available', () => {
@@ -967,18 +985,13 @@ autoUpdater.on('download-progress', (progress) => {
 })
 autoUpdater.on('update-downloaded', (info) => {
   updateInfo = info
-  const blocked = windowsUpdateBridgeError()
-  if (blocked) {
-    updateDownloaded = false
-    installAfterDownload = false
-    sendUpdateStatus({ status: 'error', error: blocked.error, code: blocked.code, retryable: false }, 'windows-update-bridge-required')
-    return
-  }
+  if (reportUpdateBlock()) return
   updateDownloaded = true
   if (installAfterDownload) {
     installAfterDownload = false
     sendUpdateStatus({ status: 'installing', version: info.version, percent: null }, 'update-downloaded')
     setTimeout(() => {
+      if (reportUpdateBlock()) return
       try {
         autoUpdater.quitAndInstall(false, true)
       } catch (err) {
@@ -2095,7 +2108,7 @@ function buildCtx() {
     activeImportSession, activeScanSession, activeLibraryValidation, isQuitting,
     // updater state
     autoUpdater, lastUpdateStatus, updateInfo, updateDownloaded, installAfterDownload,
-    getConfiguredAppUpdateBranch, configureAppUpdateBranch, getDefaultAppUpdateBranch,
+    getConfiguredAppUpdateBranch, configureAppUpdateBranch, getDefaultAppUpdateBranch, getUpdateBlock,
     get upstreamNightlyNotice() { return upstreamNightlyNotice },
     acknowledgeUpstreamNightly,
     // path helpers

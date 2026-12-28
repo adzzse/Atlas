@@ -4,7 +4,7 @@ const PACKAGE_NOT_READY_MESSAGE =
   'Update package is not ready yet. The release exists, but the downloadable update files have not finished building/uploading. Please try again in a few minutes.'
 
 const WINDOWS_UPDATE_BRIDGE_MESSAGE =
-  'Windows in-app installer updates are paused to protect separate Atlas installations. Do not run an installer over another copy. Download the matching Windows ZIP from the GitHub release and follow the manual update instructions in the README.'
+  'This Windows installation or update channel requires a manual ZIP update. Download the matching Windows ZIP from the GitHub release and follow the manual update instructions in the README.'
 
 function windowsUpdateBridgeError(platform = process.platform) {
   return platform === 'win32'

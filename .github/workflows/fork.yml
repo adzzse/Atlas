@@ -65,6 +65,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run publish
 
+      - name: Verify the NSIS update stays in the registered installation
+        run: node scripts/check-fork-nsis.js
+
       - name: Build and upload the Windows manual update ZIP
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

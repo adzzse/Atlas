@@ -13,6 +13,9 @@ it('gates Fork publishing on the personal repository, checks, and complete asset
   expect(workflow.concurrency['cancel-in-progress']).toBe(false)
   const steps = job.steps
   expect(steps.findIndex((step) => step.run === 'npm run check')).toBeLessThan(steps.findIndex((step) => step.run === 'npm run publish'))
+  const verifyInstaller = steps.findIndex((step) => step.run === 'node scripts/check-fork-nsis.js')
+  expect(verifyInstaller).toBeGreaterThan(steps.findIndex((step) => step.run === 'npm run publish'))
+  expect(verifyInstaller).toBeLessThan(steps.length - 1)
   const publish = steps.at(-1).run
   expect(publish).toContain('fork.yml')
   expect(publish).toContain('.exe.blockmap')

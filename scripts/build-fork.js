@@ -24,6 +24,7 @@ build({
   targets: Platform.WINDOWS.createTarget(['nsis'], Arch.x64),
   publish: publish ? 'always' : 'never',
   config: {
+    nsis: { include: 'build/installer-fork.nsh' },
     directories: { output: `release/fork-${number}` },
     extraMetadata: {
       version,

@@ -62,15 +62,16 @@ describe('update installs are not silent', () => {
 
   test('Windows cannot silently apply a pending installer at quit or on download completion', () => {
     const main = readSource('electron/main.js')
-    expect(main).not.toMatch(/autoUpdater\.installDirectory\s*=/)
+    expect(main).toMatch(/autoUpdater\.installDirectory = directory/)
     expect(main).toMatch(/autoUpdater\.autoInstallOnAppQuit = false/)
     const downloaded = main.slice(main.indexOf("autoUpdater.on('update-downloaded'"), main.indexOf("autoUpdater.on('error'"))
-    expect(downloaded.indexOf('windowsUpdateBridgeError()')).toBeLessThan(downloaded.indexOf('autoUpdater.quitAndInstall('))
+    expect(downloaded.lastIndexOf('if (reportUpdateBlock()) return')).toBeLessThan(downloaded.indexOf('autoUpdater.quitAndInstall('))
+    expect(downloaded).toContain('if (reportUpdateBlock()) return')
     const installer = readSource('build/installer.nsh')
     expect(installer).toMatch(/!macro customInit[\s\S]*?\$\{If\} \$\{isUpdated\}[\s\S]*?SetErrorLevel 2[\s\S]*?Quit[\s\S]*?\$\{EndIf\}/)
   })
 
-  test.each([false, true])('Windows IPC blocks every installer operation (downloaded=%s)', async (downloaded) => {
+  test.each([false, true])('Windows IPC rechecks installer eligibility on every action (eligible=%s)', async (eligible) => {
     const handlers = new Map()
     const modulePath = require.resolve('../electron/ipc/updater.js')
     const originalLoad = Module._load
@@ -87,15 +88,20 @@ describe('update installs are not silent', () => {
       delete require.cache[modulePath]
       const ctx = {
         autoUpdater: { downloadUpdate: vi.fn(), quitAndInstall: vi.fn(), checkForUpdates: vi.fn() },
-        updateDownloaded: downloaded, installAfterDownload: true, lastUpdateStatus: { status: 'downloaded' },
+        getUpdateBlock: vi.fn(() => eligible ? null : {
+          success: false, code: 'UPDATE_WINDOWS_BRIDGE_REQUIRED', retryable: false,
+        }),
+        updateDownloaded: true, installAfterDownload: false, lastUpdateStatus: { status: 'downloaded' },
       }
       require(modulePath)(ctx)
       for (const channel of ['download-app-update', 'download-and-install-app-update', 'install-app-update']) {
         const result = await handlers.get(channel)()
-        expect(result).toMatchObject({ success: false, code: 'UPDATE_WINDOWS_BRIDGE_REQUIRED', retryable: false })
+        expect(result.success).toBe(eligible)
+        if (!eligible) expect(result.code).toBe('UPDATE_WINDOWS_BRIDGE_REQUIRED')
       }
-      expect(ctx.autoUpdater.downloadUpdate).not.toHaveBeenCalled()
-      expect(ctx.autoUpdater.quitAndInstall).not.toHaveBeenCalled()
+      expect(ctx.getUpdateBlock).toHaveBeenCalledTimes(3)
+      expect(ctx.autoUpdater.downloadUpdate).toHaveBeenCalledTimes(eligible ? 1 : 0)
+      expect(ctx.autoUpdater.quitAndInstall).toHaveBeenCalledTimes(eligible ? 2 : 0)
       expect(ctx.installAfterDownload).toBe(false)
       expect(await handlers.get('check-app-update')()).toEqual({ success: true })
       expect(ctx.autoUpdater.checkForUpdates).toHaveBeenCalledOnce()

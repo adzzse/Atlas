@@ -2,7 +2,7 @@
 
 const path = require('path')
 const { app, BrowserWindow, ipcMain } = require('electron')
-const { normalizeUpdateError, windowsUpdateBridgeError } = require('../utils/updateErrors')
+const { normalizeUpdateError } = require('../utils/updateErrors')
 
 const UPDATE_NOT_DOWNLOADED_MESSAGE =
   'The update package has not been downloaded yet. Please check for updates and download the update first.'
@@ -18,13 +18,14 @@ function broadcastUpdateStatus(ctx, status, source) {
 module.exports = function registerUpdaterHandlers(ctx) {
   const { autoUpdater, checkDbUpdates, dataDir, mainWindow } = ctx
 
-  function stopLegacyWindowsUpdate() {
-    const blocked = windowsUpdateBridgeError()
+  // A blocked action clears pending activation and exposes the manual ZIP link.
+  function blockUnsafeUpdate() {
+    const blocked = ctx.getUpdateBlock()
     if (!blocked) return null
     ctx.installAfterDownload = false
     ctx.updateDownloaded = false
     broadcastUpdateStatus(ctx, {
-      status: 'error', error: blocked.error, code: blocked.code, retryable: false,
+      ...ctx.lastUpdateStatus, ...blocked, status: 'error',
     }, 'windows-update-bridge-required')
     return blocked
   }
@@ -76,7 +77,7 @@ module.exports = function registerUpdaterHandlers(ctx) {
   })
 
   ipcMain.handle('download-app-update', async () => {
-    const blocked = stopLegacyWindowsUpdate()
+    const blocked = blockUnsafeUpdate()
     if (blocked) return blocked
     try {
       ctx.installAfterDownload = false
@@ -92,7 +93,7 @@ module.exports = function registerUpdaterHandlers(ctx) {
   })
 
   ipcMain.handle('download-and-install-app-update', async () => {
-    const blocked = stopLegacyWindowsUpdate()
+    const blocked = blockUnsafeUpdate()
     if (blocked) return blocked
     try {
       if (ctx.updateDownloaded) {
@@ -100,7 +101,6 @@ module.exports = function registerUpdaterHandlers(ctx) {
           ...ctx.lastUpdateStatus,
           status: 'installing',
         }, 'download-and-install-app-update')
-        // Legacy package activation remains available only on non-Windows.
         autoUpdater.quitAndInstall(false, true)
       } else {
         ctx.installAfterDownload = true
@@ -117,7 +117,7 @@ module.exports = function registerUpdaterHandlers(ctx) {
   })
 
   ipcMain.handle('install-app-update', async () => {
-    const blocked = stopLegacyWindowsUpdate()
+    const blocked = blockUnsafeUpdate()
     if (blocked) return blocked
     try {
       if (!ctx.updateDownloaded) {
@@ -132,7 +132,6 @@ module.exports = function registerUpdaterHandlers(ctx) {
         ...ctx.lastUpdateStatus,
         status: 'installing',
       }, 'install-app-update')
-      // Non-Windows only. Windows never invokes the registered NSIS uninstaller.
       autoUpdater.quitAndInstall(false, true)
       return { success: true }
     } catch (err) {
