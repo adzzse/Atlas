@@ -176,14 +176,19 @@ describe('f95 challenge fallback', () => {
       '<div style="text-align: center"><b>Overview:</b><br>' +
       'In <b>Gatekeeper 17</b>, choose who passes the gate.<br>' +
       '<b>Every decision counts.</b><br><i>Remember your first shift.</i></div>' +
+      '<p style="text-align: right">See you at the gate.</p>' +
       '<div><b>Thread Updated:</b> 2026-12-27</div>' +
       '<b>Changelog</b><br>' + spoiler('', 'First release') + bodyWithMega)
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, text: async () => html })))
 
     const result = await updateLinks.getUpdateLinks('308445')
     expect(result.overview).toBe(
-      'In Gatekeeper 17, choose who passes the gate.\nEvery decision counts.\nRemember your first shift.',
+      'In Gatekeeper 17, choose who passes the gate.\nEvery decision counts.\nRemember your first shift.\nSee you at the gate.',
     )
+    expect(result.overviewLayout).toEqual([
+      { align: 'center', text: 'In Gatekeeper 17, choose who passes the gate.\nEvery decision counts.\nRemember your first shift.' },
+      { align: 'right', text: 'See you at the gate.' },
+    ])
     expect(result.changelog).toBe('First release')
   })
 
@@ -204,7 +209,7 @@ describe('f95 challenge fallback', () => {
     }
     dbModule.initializeDatabase(dataDir)
     const { handlers } = installStubs({ dbModule })
-    const release = f95page('true', '<b>Overview:</b><br>The whole description<br>' +
+    const release = f95page('true', '<div style="text-align: center"><b>Overview:</b><br>The whole description</div>' +
       spoiler('Changelog', '<b>v2.0</b><br>Older notes') + bodyWithMega)
     const freshPost = f95page('true', bodyWithMega)
     const fetchThread = vi.fn()
@@ -217,7 +222,7 @@ describe('f95 challenge fallback', () => {
       fresh('../electron/ipc/updateLinks.js')()
       const params = { threadId: '308445' }
       expect(await handlers.get('f95-changelog-cache-get')(null, params)).toEqual({
-        overview: null, changelog: 'Legacy notes', version: 'v1.0', fetchedAt: 123,
+        overview: null, overviewLayout: null, changelog: 'Legacy notes', version: 'v1.0', fetchedAt: 123,
       })
       expect(await handlers.get('update-links-get')(null, params)).toMatchObject({ ok: true, changelogSaved: true })
       await close()
@@ -227,7 +232,8 @@ describe('f95 challenge fallback', () => {
       const update = handlers.get('update-links-get')
       const snapshot = await read(null, params)
       expect(snapshot).toEqual({
-        overview: 'The whole description', changelog: 'v2.0\nOlder notes',
+        overview: 'The whole description', overviewLayout: [{ align: 'center', text: 'The whole description' }],
+        changelog: 'v2.0\nOlder notes',
         version: 'v21.0.0 wip.8194', fetchedAt: expect.any(Number),
       })
       expect(fetchThread).toHaveBeenCalledOnce()

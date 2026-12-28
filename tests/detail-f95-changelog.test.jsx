@@ -101,6 +101,21 @@ test('About refreshes a pre-fix snapshot and replaces the truncated catalog desc
   expect(screen.getByText('First release')).toBeTruthy()
 })
 
+test('About displays the cached full overview with its original block alignment', async () => {
+  window.electronAPI.getCachedF95Changelog.mockResolvedValueOnce({
+    version: '', fetchedAt: Date.now(), changelog: '',
+    overview: 'A complete centered paragraph.\nA right-aligned signoff.',
+    overviewLayout: [
+      { align: 'center', text: 'A complete centered paragraph.' },
+      { align: 'right', text: 'A right-aligned signoff.' },
+    ],
+  })
+  await renderGame({ f95Id: 42, overview: 'A complete' })
+  expect(screen.getByText('A complete centered paragraph.').style.textAlign).toBe('center')
+  expect(screen.getByText('A right-aligned signoff.').style.textAlign).toBe('right')
+  expect(window.electronAPI.updateLinksGet).not.toHaveBeenCalled()
+})
+
 test('About keeps the custom description when the thread has its own overview', async () => {
   window.electronAPI.updateLinksGet.mockResolvedValueOnce({
     ok: true, overview: 'Forum overview', changelog: 'First release',

@@ -196,17 +196,17 @@ async function fetchThreadHtml(threadId, reuseSession) {
 
 // Keep one current snapshot even when the author removes the whole log.
 // The write lock keeps this outside other features' SQLite transactions.
-function saveChangelog({ threadId, version, overview, changelog, fetchedAt }) {
+function saveChangelog({ threadId, version, overview, overviewLayout, changelog, fetchedAt }) {
   const db = dbIndex.db;
   if (!db) return Promise.resolve(false);
   return withWriteLock("f95.saveChangelog", () => new Promise((resolve, reject) => {
     db.run(`
-      INSERT INTO f95_changelog_cache (f95_id, changelog, version, fetched_at, overview)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO f95_changelog_cache (f95_id, changelog, version, fetched_at, overview, overview_layout)
+      VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(f95_id) DO UPDATE SET
         changelog = excluded.changelog, version = excluded.version, fetched_at = excluded.fetched_at,
-        overview = excluded.overview
-    `, [threadId, changelog, version, fetchedAt, overview], (err) => err ? reject(err) : resolve(true));
+        overview = excluded.overview, overview_layout = excluded.overview_layout
+    `, [threadId, changelog, version, fetchedAt, overview, JSON.stringify(overviewLayout)], (err) => err ? reject(err) : resolve(true));
   }));
 }
 
@@ -216,9 +216,18 @@ function readChangelog(threadId) {
   if (!db || !/^[1-9]\d*$/.test(String(threadId))) return Promise.resolve(null);
   return new Promise((resolve, reject) => {
     db.get(
-      "SELECT overview, changelog, version, fetched_at AS fetchedAt FROM f95_changelog_cache WHERE f95_id = ?",
+      "SELECT overview, overview_layout AS overviewLayout, changelog, version, fetched_at AS fetchedAt FROM f95_changelog_cache WHERE f95_id = ?",
       [threadId],
-      (err, row) => err ? reject(err) : resolve(row || null),
+      (err, row) => {
+        if (err) return reject(err);
+        if (!row) return resolve(null);
+        try {
+          row.overviewLayout = JSON.parse(row.overviewLayout);
+        } catch {
+          row.overviewLayout = null;
+        }
+        resolve(row);
+      },
     );
   });
 }
@@ -281,6 +290,7 @@ async function fetchUpdateLinks(threadId, reuseSession) {
     // when the title carries none; the tab then shows only the source name.
     version: parsed.version || "",
     overview: parsed.overview || "",
+    overviewLayout: parsed.overviewLayout || [],
     changelog: parsed.changelog || "",
     changelogSaved: false,
     // Re-interleaved into POST ORDER. The selection splits one ordered list into

@@ -620,11 +620,48 @@ function postSectionText(html) {
     .trim();
 }
 
+// XenForo's alignment wrapper can open before the Overview heading. Track
+// inherited alignment while slicing the visible body, and return only text
+// and recognized CSS values across IPC.
+function overviewLayout(body, start, end) {
+  const blocks = [];
+  const stack = [];
+  const validAlign = /^(?:left|right|center|justify)$/i;
+  let from = start;
+  const append = (to, align) => {
+    const text = postSectionText(body.slice(from, to));
+    if (text) blocks.push({ align, text });
+  };
+
+  TAG.lastIndex = 0;
+  let tag;
+  while ((tag = TAG.exec(body)) !== null && tag.index < end) {
+    const name = tag[2].toLowerCase();
+    if (!/^(?:div|p|center|blockquote|h[1-6])$/.test(name)) continue;
+    const before = stack.at(-1)?.align || "";
+    if (tag[1]) {
+      const index = stack.findLastIndex((entry) => entry.name === name);
+      if (index !== -1) stack.length = index;
+    } else {
+      const attrs = parseAttributes(tag[3]);
+      const css = attrs.style?.match(/(?:^|;)\s*text-align\s*:\s*(left|right|center|justify)\s*(?=;|$)/i)?.[1];
+      const align = css || (validAlign.test(attrs.align) ? attrs.align : null) || (name === "center" ? "center" : before);
+      stack.push({ name, align: align.toLowerCase() });
+    }
+    if (tag.index >= start && before !== (stack.at(-1)?.align || "")) {
+      append(tag.index, before);
+      from = TAG.lastIndex;
+    }
+  }
+  append(end, stack.at(-1)?.align || "");
+  return blocks.some(({ align }) => align) ? blocks : [];
+}
+
 // Formatting tags can appear anywhere in a sentence. Match section labels
 // against a rendered line, or against its prefix when it includes a colon.
 function postHeadings(body) {
   const headings = [];
-  const lineBreaks = /<\/?(?:br|div|p|h[1-6]|ul|ol|li|hr)\b[^>]*>|$/gi;
+  const lineBreaks = /<\/?(?:br|div|p|center|blockquote|h[1-6]|ul|ol|li|hr)\b[^>]*>|$/gi;
   let start = 0;
   for (const boundary of body.matchAll(lineBreaks)) {
     const line = body.slice(start, boundary.index);
@@ -665,12 +702,22 @@ function extractPostSections(body) {
     });
   }
 
-  const sections = { overview: [], changelog: [] };
+  let overview = "";
+  let layout = [];
+  const changelog = [];
   // A named history can wrap version spoilers. Render their labels as part
   // of the outer history and ignore their headings as section boundaries.
   const append = ({ type, start, version }, end) => {
     const text = postSectionText(body.slice(start, end));
-    if (text) sections[type].push(version && text.split("\n", 1)[0] !== version ? version + "\n" + text : text);
+    if (!text) return;
+    if (type === "overview") {
+      if (!overview) {
+        overview = text;
+        layout = overviewLayout(body, start, end);
+      }
+    } else {
+      changelog.push(version && text.split("\n", 1)[0] !== version ? version + "\n" + text : text);
+    }
   };
   let inline = null;
   let skipUntil = 0;
@@ -697,7 +744,7 @@ function extractPostSections(body) {
   }
   if (inline) append(inline, body.length);
 
-  return { overview: sections.overview[0] || "", changelog: sections.changelog.join("\n\n") };
+  return { overview, overviewLayout: layout, changelog: changelog.join("\n\n") };
 }
 
 /**
@@ -709,7 +756,7 @@ function extractPostSections(body) {
  *   every existing caller is unaffected.
  * @returns {{downloads:Array, patches:Array, extras:Array, translations:Array,
  *            loggedIn:boolean|null, threadId:string|null, found:boolean,
- *            title:string, version:string, overview?:string, changelog?:string}}
+ *            title:string, version:string, overview?:string, overviewLayout?:Array, changelog?:string}}
  */
 // Use the matching closing div so media from replies is not mistaken for title artwork.
 function firstPostBody(source, cfg) {

@@ -924,6 +924,12 @@ const getVersionPathsForRecord = (recordId) => {
   });
 };
 
+// Catalog installs used to copy inherited text into games.description.
+const HAS_LOCAL_OVERVIEW = `(game_metadata_overrides.overview IS NOT NULL OR (
+  NULLIF(TRIM(games.description), '') IS NOT NULL
+  AND TRIM(games.description) IS NOT TRIM(atlas_data.overview)
+))`;
+
 const getGame = (recordId, appPath, isDev, mediaStorageMode = "stream") => {
   return new Promise((resolve, reject) => {
     const baseImagePath = getAssetBasePath(appPath, isDev);
@@ -975,7 +981,7 @@ ${lewdCornerSelectFields}
         COALESCE(game_metadata_overrides.language, NULLIF(atlas_data.language, ''), NULLIF(steam_data.language, ''), gog_data.language) AS language,
         COALESCE(game_metadata_overrides.os, NULLIF(atlas_data.os, ''), NULLIF(steam_data.os, ''), gog_data.os) AS os,
         COALESCE(game_metadata_overrides.overview, NULLIF(games.description, ''), NULLIF(atlas_data.overview, ''), NULLIF(steam_data.overview, ''), gog_data.overview) AS overview,
-        (game_metadata_overrides.overview IS NOT NULL OR NULLIF(games.description, '') IS NOT NULL) AS has_local_overview,
+        ${HAS_LOCAL_OVERVIEW} AS has_local_overview,
         COALESCE(game_metadata_overrides.translations, NULLIF(atlas_data.translations, ''), NULLIF(steam_data.translations, ''), gog_data.translations) AS translations,
         COALESCE(game_metadata_overrides.release_date, atlas_data.release_date, NULLIF(gog_data.release_date,'')) AS release_date,
         steam_data.release_date AS steam_release_date,
@@ -1134,7 +1140,7 @@ ${lewdCornerSelectFields}
         COALESCE(game_metadata_overrides.language, NULLIF(atlas_data.language, ''), NULLIF(steam_data.language, ''), gog_data.language) AS language,
         COALESCE(game_metadata_overrides.os, NULLIF(atlas_data.os, ''), NULLIF(steam_data.os, ''), gog_data.os) AS os,
         COALESCE(game_metadata_overrides.overview, NULLIF(games.description, ''), NULLIF(atlas_data.overview, ''), NULLIF(steam_data.overview, ''), gog_data.overview) AS overview,
-        (game_metadata_overrides.overview IS NOT NULL OR NULLIF(games.description, '') IS NOT NULL) AS has_local_overview,
+        ${HAS_LOCAL_OVERVIEW} AS has_local_overview,
         COALESCE(game_metadata_overrides.translations, NULLIF(atlas_data.translations, ''), NULLIF(steam_data.translations, ''), gog_data.translations) AS translations,
         COALESCE(game_metadata_overrides.release_date, atlas_data.release_date, NULLIF(gog_data.release_date,'')) AS release_date,
         steam_data.release_date AS steam_release_date,

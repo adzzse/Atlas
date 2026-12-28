@@ -26,6 +26,22 @@ afterAll(async () => {
   fs.rmSync(dir, { recursive: true, force: true })
 })
 
+test('a description copied during catalog import does not override the F95 overview', async () => {
+  const description = 'The travelers arrive at'
+  const recordId = await addGame({ title: 'Imported F95 game', creator: 'Test studio', engine: 'RenPy' })
+  await run('UPDATE games SET description = ? WHERE record_id = ?', [description, recordId])
+  await run('INSERT INTO atlas_data (atlas_id, title, overview) VALUES (?, ?, ?)', [90000, 'Imported F95 game', description])
+  await run('INSERT INTO atlas_mappings (record_id, atlas_id) VALUES (?, ?)', [recordId, 90000])
+
+  expect(await getGame(recordId, dir, true)).toMatchObject({ overview: description, has_local_overview: 0 })
+  const library = await getGames(dir, true, 0, null, { includeUninstalled: true })
+  expect(library.find((game) => game.record_id === recordId)).toMatchObject({ has_local_overview: 0 })
+
+  // An explicit edit remains authoritative, including when it equals the catalog.
+  await run('INSERT INTO game_metadata_overrides (record_id, overview) VALUES (?, ?)', [recordId, description])
+  expect(await getGame(recordId, dir, true)).toMatchObject({ has_local_overview: 1 })
+})
+
 let sequence = 0
 
 test.each([

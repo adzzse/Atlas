@@ -516,6 +516,7 @@ const initializeDatabase = (dataDir) => {
     `);
     // NULL marks a snapshot fetched before the parser read the overview.
     db.run(`ALTER TABLE f95_changelog_cache ADD COLUMN overview TEXT;`, () => {});
+    db.run(`ALTER TABLE f95_changelog_cache ADD COLUMN overview_layout TEXT;`, () => {});
     db.run(`CREATE INDEX IF NOT EXISTS idx_media_assets_record_type ON media_assets(record_id, asset_type);`);
     db.run(`
       CREATE TABLE IF NOT EXISTS wishlist_entries
