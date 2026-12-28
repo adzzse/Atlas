@@ -213,6 +213,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   const [bannerMask, setBannerMask] = useState({ image: 'none', composite: null })
   const [catalogImportPath, setCatalogImportPath] = useState('')
   const [catalogImportVersion, setCatalogImportVersion] = useState('')
+  const [addToLibraryBusy, setAddToLibraryBusy] = useState(false)
   const [catalogImportBusy, setCatalogImportBusy] = useState(false)
   const [catalogImportStatus, setCatalogImportStatus] = useState('')
   const [catalogImportError, setCatalogImportError] = useState('')
@@ -677,6 +678,11 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
   // Wishlist rows are catalog rows (electron/db/wishlist.js sets isCatalogEntry),
   // so the catalog flag alone covers them. The old isWishlistEntry flag is gone.
   const canManageWishlist = game.isCatalogEntry === true
+  const catalogRef = game.catalog_ref ?? game.record_id
+  const canAddToLibrary = canManageWishlist && !game.hasInstalledVersion &&
+    !(game.localRecordId || game.local_record_id || game.installedRecordId) &&
+    typeof catalogRef === 'string' && catalogRef.startsWith('catalog:') &&
+    typeof window.electronAPI?.addCatalogToLibrary === 'function'
   // Same rule as the context menu (gameContextMenu.js): the Browse exclusion
   // never hides an installed title, so the button is not offered for one.
   const canBlacklist = canManageWishlist && game.hasInstalledVersion !== true
@@ -1119,6 +1125,25 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
     setCatalogImportConflict(null)
   }
 
+  // Refresh against the catalog selection so a late result cannot switch
+  // the page after the user has opened a different title.
+  const addToLibrary = async () => {
+    if (!canAddToLibrary || addToLibraryBusy) return
+    setAddToLibraryBusy(true)
+    try {
+      const result = await window.electronAPI.addCatalogToLibrary(catalogRef)
+      if (!result?.success) throw new Error(result?.error || 'Could not add this title to the Library.')
+      setIsWishlisted(false)
+      setCatalogImportError('')
+      setCatalogImportStatus('Added to the Library as uninstalled.')
+      onRefresh?.(result.recordId, { catalogRecordId: game.record_id })
+    } catch (err) {
+      showAlert('Could not add to Library', err.message || String(err))
+    } finally {
+      setAddToLibraryBusy(false)
+    }
+  }
+
   const toggleWishlist = async () => {
     if (!canManageWishlist || wishlistBusy) return
     setWishlistBusy(true)
@@ -1408,6 +1433,8 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
         onGogInstall={gogInstall}
         installSources={installSources}
         onOpenInstallSources={() => setInstallSourceModalOpen(true)}
+        onAddToLibrary={canAddToLibrary ? addToLibrary : null}
+        addToLibraryBusy={addToLibraryBusy}
         canManageWishlist={canManageWishlist}
         isWishlisted={isWishlisted}
         wishlistBusy={wishlistBusy}

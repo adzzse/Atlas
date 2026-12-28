@@ -52,6 +52,7 @@ export default function ActionBar({
   // `steamInstallCta` in this body, and that second copy is what actually drove
   // the button and hid the mirrors.
   installSources = [],
+  onAddToLibrary = null, addToLibraryBusy = false,
   canManageWishlist = false, isWishlisted = false, wishlistBusy = false,
   canBlacklist = false, blacklistBusy = false, onBlacklist = null,
   canManageFavorite = false, isFavorite = false, favoriteBusy = false,
@@ -155,6 +156,14 @@ export default function ActionBar({
       icon: 'fas fa-file-import',
       onSelect: onToggleLocalImport,
     },
+    ...(onAddToLibrary ? [{
+      id: 'add-uninstalled',
+      label: 'Add to Library (Uninstalled)',
+      description: 'Keep this title in your Library without downloading game files.',
+      icon: 'fas fa-plus',
+      disabled: addToLibraryBusy,
+      onSelect: onAddToLibrary,
+    }] : []),
   ].filter((item) => item.id !== 'install-selected-steam-version' || item.onSelect) : []
   if (showLinuxLaunchOptions) installMenuItems.unshift({
     id: 'linux-launch-options',

@@ -44,6 +44,9 @@ const { buildDefaultConfig } = require('../config/configSchema')
 // why it is not a second copy.
 const { resolveCatalogRecord, ensureCatalogRecord } = require('../library/catalogRecord')
 const { getCatalogEntryByRef } = require('../db/catalogEntry')
+const { BROWSE_MODE_ENABLED } = require('../features')
+const { withTransaction } = require('../db/writeLock')
+const { getWishlistEntry, removeWishlistEntry } = require('../db/wishlist')
 const { toCatalogRef, describeCatalogRef } = require('../library/catalogRef')
 const {
   addLewdCornerMapping,
@@ -1666,6 +1669,13 @@ module.exports = function registerImporterHandlers(ctx) {
   } = ctx
   ownerMainWindow = mainWindow
 
+  // Imports can change views in windows other than the one that sent the IPC.
+  const sendToAllWindows = (channel, payload) => {
+    BrowserWindow.getAllWindows().forEach((win) => {
+      if (!win.isDestroyed()) win.webContents.send(channel, payload);
+    });
+  };
+
   // Background media fill for download mode, shared by the Browse install and
   // by mapping changes (#84): a newly linked Steam/F95/LC/Atlas id brings new
   // remote art, and without this it only arrived on a manual Refresh Media.
@@ -1693,11 +1703,6 @@ module.exports = function registerImporterHandlers(ctx) {
     } catch {
       atlasId = null;
     }
-    const sendToAllWindows = (channel, payload) => {
-      BrowserWindow.getAllWindows().forEach((win) => {
-        if (!win.isDestroyed()) win.webContents.send(channel, payload);
-      });
-    };
     // Paced like every other download path. Without the configured delay
     // this fires one game of unpaced requests, which is what gets a source
     // rate-limited. The block set and toast match import and refresh runs.
@@ -1756,6 +1761,39 @@ module.exports = function registerImporterHandlers(ctx) {
     findRecordByLewdCornerId,
     findRecordBySteamId,
     findRecordByGogId,
+  })
+
+  // The catalog owns the identity. A Library title with zero versions is
+  // already uninstalled, so this action never enters the install pipeline.
+  ipcMain.handle("add-catalog-to-library", async (_, catalogRef) => {
+    if (!BROWSE_MODE_ENABLED) return { success: false, error: "Browse is not available." }
+    try {
+      const deps = buildCatalogRecordDeps()
+      const { recordId, wishlistRemoved } = await withTransaction("catalog.addToLibrary", deps.dbRun, async () => {
+        const entry = await getCatalogEntryByRef(catalogRef)
+        if (!entry) throw new Error("Catalog entry not found.")
+
+        const existing = await resolveCatalogRecord(deps, entry, { allowTitleMatch: false })
+        let recordId = existing.recordId
+        if (recordId === null) {
+          const added = await ensureCatalogRecord(deps, entry, { allowTitleMatch: false })
+          if (added.titleCollision) throw new Error("A Library title with the same name and creator already exists.")
+          recordId = added.recordId
+        }
+
+        // The stored key can differ from the current catalog identity after
+        // the title gains a new source. Remove only the matched Wishlist row.
+        const wishlisted = await getWishlistEntry(entry)
+        const removal = wishlisted && await removeWishlistEntry({ identity_key: wishlisted.identity_key })
+        return { recordId, wishlistRemoved: removal?.removed === true }
+      })
+      sendToAllWindows("game-imported", recordId)
+      if (wishlistRemoved) sendToAllWindows("wishlist-updated", { source: "catalog-promotion" })
+      return { success: true, recordId }
+    } catch (err) {
+      console.error("add-catalog-to-library error:", err)
+      return { success: false, error: err.message || String(err) }
+    }
   })
 
   // ── Phase 3: import owned Steam games (incl. not installed) ────────────────
@@ -5419,7 +5457,6 @@ ipcMain.handle("downloads-install", async (event, { id, version, onComplete, kee
     let wishlistRemoved = false;
     if (promotion) {
       try {
-        const { getWishlistEntry, removeWishlistEntry } = require("../db/wishlist");
         const identity = {
           atlas_id: promotion.identity?.atlasId ?? null,
           f95_id: promotion.identity?.f95Id ?? null,

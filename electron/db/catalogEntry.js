@@ -61,8 +61,8 @@ const QUERIES = {
   `,
   steam: `
     SELECT
-      s.atlas_id AS atlasId,
-      ${siblings("s.atlas_id")},
+      a.atlas_id AS atlasId,
+      ${siblings("a.atlas_id")},
       COALESCE(NULLIF(a.title, ''), s.title) AS title,
       COALESCE(NULLIF(a.creator, ''), NULLIF(a.developer, ''), s.developer) AS creator,
       COALESCE(NULLIF(a.engine, ''), s.engine) AS engine,
@@ -75,8 +75,8 @@ const QUERIES = {
   `,
   gog: `
     SELECT
-      g.atlas_id AS atlasId,
-      ${siblings("g.atlas_id")},
+      a.atlas_id AS atlasId,
+      ${siblings("a.atlas_id")},
       COALESCE(NULLIF(a.title, ''), g.title) AS title,
       COALESCE(NULLIF(a.creator, ''), NULLIF(a.developer, ''), g.developer) AS creator,
       COALESCE(NULLIF(a.engine, ''), g.engine) AS engine,
@@ -94,8 +94,8 @@ const QUERIES = {
   // need to).
   lewdcorner: `
     SELECT
-      lc.atlas_id AS atlasId,
-      ${siblings("lc.atlas_id")},
+      a.atlas_id AS atlasId,
+      ${siblings("a.atlas_id")},
       COALESCE(NULLIF(a.title, ''), ${syntheticTitleSql("lewdcorner", "lc.lc_id")}) AS title,
       COALESCE(NULLIF(a.creator, ''), NULLIF(a.developer, ''), ${fallbackCreatorSql()}) AS creator,
       a.engine AS engine,

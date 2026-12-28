@@ -191,6 +191,7 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("import-renpy-save-games", games),
   selectCatalogImportSource: () =>
     ipcRenderer.invoke("select-catalog-import-source"),
+  addCatalogToLibrary: (ref) => ipcRenderer.invoke("add-catalog-to-library", ref),
   importCatalogEntry: (params) => ipcRenderer.invoke("import-catalog-entry", params),
   importLocalGameVersion: (params) =>
     ipcRenderer.invoke("import-local-game-version", params),

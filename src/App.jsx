@@ -1018,7 +1018,7 @@ const App = () => {
     return unsubscribe
   }, [startupViewRestored, selectGame, toast])
 
-  const refreshDetailGame = useCallback((recordId) => {
+  const refreshDetailGame = useCallback((recordId, { catalogRecordId } = {}) => {
     refreshGame(recordId)
     if (browseAvailable) fetchCatalogGames({ search: catalogSearch, filters: catalogQueryFilters })
     fetchWishlistGames()
@@ -1030,6 +1030,10 @@ const App = () => {
         const normalizedGame = normalizeGameForRenderer(updatedGame)
         if (!normalizedGame) return
         setSelectedGame((current) => {
+          // Promotion swaps the synthetic detail id for the real Library id.
+          if (catalogRecordId != null) {
+            return current?.record_id === catalogRecordId ? { ...normalizedGame, isWishlisted: false } : current
+          }
           if (Number.parseInt(current?.record_id, 10) !== id) return current
           return {
             ...normalizedGame,

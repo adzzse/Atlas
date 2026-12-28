@@ -8,6 +8,9 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 
 ## Fork — unreleased
 
+### Added
+- The Install menu can add a catalog title to the Library as uninstalled without downloading game files.
+
 ### Fixed
 - Windows: restore in-app NSIS updates for the registered all-users Fork installation. Portable and moved copies use the manual ZIP.
 - F95zone About preserves inline bold alongside the source text alignment.

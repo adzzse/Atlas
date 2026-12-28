@@ -285,3 +285,20 @@ test('a failed uninstall reports the error and skips marking the title Finished'
   expect(window.electronAPI.setGamePlaystate).not.toHaveBeenCalled()
   expect(window.electronAPI.deleteTitle).not.toHaveBeenCalled()
 })
+
+test('the Install menu adds a catalog title without choosing files or downloading', async () => {
+  const onRefresh = vi.fn()
+  window.electronAPI.addCatalogToLibrary = vi.fn(async () => ({ success: true, recordId: 42 }))
+  await openDetails({ game: { record_id: 'catalog:17', title: 'Catalog game', versions: [], isCatalogEntry: true }, onRefresh })
+  fireEvent.click(screen.getByRole('button', { name: 'More install options' }))
+  fireEvent.click(screen.getByRole('menuitem', { name: /Add to Library \(Uninstalled\)/ }))
+  await waitFor(() => expect(onRefresh).toHaveBeenCalledWith(42, { catalogRecordId: 'catalog:17' }))
+  expect(window.electronAPI.addCatalogToLibrary).toHaveBeenCalledExactlyOnceWith('catalog:17')
+})
+
+test('the Install menu does not offer to re-add a catalog title already in the Library', async () => {
+  window.electronAPI.addCatalogToLibrary = vi.fn()
+  await openDetails({ game: { record_id: 'catalog:17', local_record_id: 42, title: 'Catalog game', versions: [], isCatalogEntry: true } })
+  fireEvent.click(screen.getByRole('button', { name: 'More install options' }))
+  expect(screen.queryByRole('menuitem', { name: /Add to Library/ })).toBeNull()
+})
