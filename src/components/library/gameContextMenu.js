@@ -269,7 +269,7 @@ export function buildGameContextMenu({ game, collections = [], collectionIdsByRe
 
   manage.push({ type: 'separator' })
   manage.push({
-    label: 'Remove from Library',
+    label: 'Delete Files and Move to Wishlist',
     icon: 'fa-eject',
     danger: true,
     data: { action: 'removeTitleFromLibrary', recordId, title: game.title },

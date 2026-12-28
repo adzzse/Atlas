@@ -151,23 +151,24 @@ async function handleContextAction(data, sender, ctx) {
       dialog
         .showMessageBox(senderWindow || ctx.mainWindow, {
           type: "warning",
-          buttons: ["Remove from Library", "Cancel"],
+          buttons: ["Delete Files and Move to Wishlist", "Cancel"],
           defaultId: 1,
           cancelId: 1,
           checkboxLabel: "Also delete the remaining artwork folder, including custom files inside it",
           checkboxChecked: false,
-          title: "Remove Title from Library",
-          message: `Remove "${data.title || "this title"}" from the local library?`,
-          detail: "Game files will be kept on disk.",
+          title: "Delete Files and Move to Wishlist",
+          message: `Delete all linked game folders for "${data.title || "this title"}" and move the title to Wishlist?`,
+          detail: "The title will be removed from the Library. All linked version folders, including saves and mods stored there, will be permanently deleted.",
         })
         .then(async ({ response, checkboxChecked }) => {
           if (response !== 0) return;
           const result = await ctx.deleteTitleRecord(data.recordId, {
-            deleteFiles: false,
+            deleteFiles: true,
+            moveToWishlist: true,
             deleteArtworkFolder: checkboxChecked === true,
           });
           if (!result.success) {
-            console.error("Context remove title failed:", result.error);
+            dialog.showErrorBox("Could not move title to Wishlist", result.error);
           }
         })
         .catch((err) => console.error("Context remove title failed:", err));

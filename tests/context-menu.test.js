@@ -215,7 +215,7 @@ test('a game with its own action key cannot hijack the dispatch', () => {
 test('destructive actions are grouped under Manage and flagged', () => {
   const manage = find(buildGameContextMenu({ game: localGame() }), 'Manage').submenu
   const danger = manage.filter((i) => i.danger).map((i) => i.label)
-  expect(danger).toEqual(['Remove from Library', 'Delete Title and Files'])
+  expect(danger).toEqual(['Delete Files and Move to Wishlist', 'Delete Title and Files'])
   expect(labels(manage)).toContain('Rate Game…')
 })
 

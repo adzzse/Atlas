@@ -1310,14 +1310,14 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
 
   const removeTitleFromLibrary = async () => {
     if (!canManageLocalTitle) return
-    openConfirm(titleDeletionConfirmation(game, false, {
+    openConfirm(titleDeletionConfirmation(game, true, {
       runDialogAction, showAlert, onSuccess: onBack,
     }))
   }
 
   const deleteTitleAndFiles = async () => {
     if (!canManageLocalTitle) return
-    openConfirm(titleDeletionConfirmation(game, true, {
+    openConfirm(titleDeletionConfirmation(game, false, {
       runDialogAction, showAlert, onSuccess: onBack,
     }))
   }

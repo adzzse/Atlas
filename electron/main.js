@@ -1205,17 +1205,27 @@ async function deleteLinkedGameFolders(recordId, versionPaths) {
   }
 }
 
-async function deleteTitleRecord(recordId, { deleteFiles = false, deleteArtworkFolder = false } = {}) {
+async function deleteTitleRecord(recordId, { deleteFiles = false, deleteArtworkFolder = false, moveToWishlist = false } = {}) {
   if (!recordId) return { success: false, error: 'Missing record id' }
   try {
     const versionPaths = await getVersionPathsForRecord(recordId)
-    if (deleteFiles) {
+    if (deleteFiles || moveToWishlist) {
       await deleteLinkedGameFolders(recordId, versionPaths)
     }
-    const result = await deleteGameCompletely(recordId, getAssetBasePath(), process.defaultApp, { deleteArtworkFolder: deleteArtworkFolder === true })
-    if (!result.success) return result
+    const result = await deleteGameCompletely(recordId, getAssetBasePath(), process.defaultApp, { deleteArtworkFolder: deleteArtworkFolder === true, moveToWishlist: moveToWishlist === true })
+    if (!result.success) {
+      if (moveToWishlist && versionPaths.length) {
+        return { ...result, error: `The linked folders are already removed. The title is still in the Library. ${result.error}` }
+      }
+      return result
+    }
     recentlyDeleted.remember(recordId, versionPaths)
     broadcastGameDeleted(recordId)
+    if (moveToWishlist) {
+      for (const win of BrowserWindow.getAllWindows()) {
+        if (!win.isDestroyed()) win.webContents.send('wishlist-updated', { source: 'library', success: true })
+      }
+    }
     if (deleteArtworkFolder === true && result.warnings?.length) {
       await dialog.showMessageBox({
         type: 'warning', title: 'Title removed',

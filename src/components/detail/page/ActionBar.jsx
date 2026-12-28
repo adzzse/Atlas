@@ -21,7 +21,7 @@ const TOOLBAR_BUTTONS = {
   blacklist: { label: 'Blacklist', icon: 'fas fa-ban', danger: true },
   uninstall: { label: 'Uninstall game files', icon: 'fas fa-hard-drive', danger: true },
   uninstallSteam: { label: 'Uninstall from Steam', icon: 'fas fa-unlink', danger: true },
-  remove: { label: 'Remove Title from Library', icon: 'fas fa-minus-circle', danger: true },
+  remove: { label: 'Delete Files and Move to Wishlist', icon: 'fas fa-minus-circle', danger: true },
   delete: { label: 'Delete Title and Files', icon: 'fas fa-trash-alt', danger: true },
 }
 

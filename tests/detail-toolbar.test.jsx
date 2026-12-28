@@ -48,12 +48,12 @@ test('the toolbar exposes the three shortcuts and groups less common actions in 
   expect(screen.getByRole('button', { name: 'Add to Favorites' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Website' })).toBeTruthy()
   expect(screen.getByRole('button', { name: 'Open Game Folder' })).toBeTruthy()
-  for (const name of ['Refresh Media', 'Open in Steam', 'Uninstall game files', 'Remove Title from Library', 'Edit panel layout']) {
+  for (const name of ['Refresh Media', 'Open in Steam', 'Uninstall game files', 'Delete Files and Move to Wishlist', 'Edit panel layout']) {
     expect(screen.queryByRole('button', { name })).toBeNull()
   }
   const menu = openMenu()
   expect(menu.getByRole('menuitem', { name: 'Edit panel layout' })).toBeTruthy()
-  expect(menu.getByRole('menuitem', { name: 'Remove Title from Library' })).toBeTruthy()
+  expect(menu.getByRole('menuitem', { name: 'Delete Files and Move to Wishlist' })).toBeTruthy()
   fireEvent.click(menu.getByRole('menuitem', { name: 'Refresh Media' }))
   expect(refresh).toHaveBeenCalledOnce()
 })

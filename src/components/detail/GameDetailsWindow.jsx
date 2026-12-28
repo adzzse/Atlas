@@ -784,13 +784,13 @@ const GameDetailWindow = () => {
   }
 
   const handleRemoveTitle = async () => {
-    openConfirm(titleDeletionConfirmation(game, false, {
+    openConfirm(titleDeletionConfirmation(game, true, {
       runDialogAction, showAlert, onSuccess: () => window.electronAPI.closeWindow(),
     }))
   }
 
   const handleDeleteTitleAndFiles = async () => {
-    openConfirm(titleDeletionConfirmation(game, true, {
+    openConfirm(titleDeletionConfirmation(game, false, {
       runDialogAction, showAlert, onSuccess: () => window.electronAPI.closeWindow(),
     }))
   }
@@ -1095,7 +1095,7 @@ const GameDetailWindow = () => {
         <div className="shrink-0 p-4 bg-primary flex items-center justify-between z-10 border-t border-border">
           <div className="flex gap-2">
             <button onClick={handleRemoveTitle} className="px-4 py-1 bg-danger hover:bg-dangerHover text-white rounded">
-              Remove Title
+              Delete Files and Move to Wishlist
             </button>
             <button onClick={handleDeleteTitleAndFiles} className="px-4 py-1 bg-dangerStrong hover:bg-danger text-white rounded">
               Delete Title

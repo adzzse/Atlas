@@ -9,6 +9,7 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 ## Fork — unreleased
 
 ### Added
+- Library title removal can delete linked game folders and move the title to Wishlist.
 - The Install menu can add a catalog title to the Library as uninstalled without downloading game files.
 
 ### Fixed

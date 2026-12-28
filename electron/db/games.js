@@ -4,10 +4,11 @@ const dbModule = require('./index')
 const getDb = () => dbModule.db
 const { toLocalAssetPath, getAssetBasePath, normalizeMediaStorageMode,
         buildBannerJoinClauses, buildBannerSelectFields } = require('./helpers')
-const { mapVersionRow, getVersionPathsForRecord } = require('./versions')
+const { mapVersionRow, getVersionPathsForRecord, getGame } = require('./versions')
 const path = require('node:path')
 const fsPromises = require('node:fs/promises')
 const { collectGameMedia, cleanupGameMedia, cleanupGameArtworkFolder } = require('./media')
+const { addWishlistEntry } = require('./wishlist')
 const { withTransaction, withWriteLock } = require('./writeLock')
 const { normalizePlaystate } = require('./playstates')
 const { OVERRIDE_FIELDS, OVERRIDE_COLUMNS, extractOverridePatch,
@@ -25,6 +26,15 @@ const dbRun = (sql, params = []) =>
     getDb().run(sql, params, function onRun(err) {
       if (err) reject(err)
       else resolve(this)
+    })
+  })
+
+// Older Library titles can have a direct F95 mapping without an Atlas catalog join.
+const getDirectF95Id = (recordId) =>
+  new Promise((resolve, reject) => {
+    getDb().get("SELECT MIN(f95_id) AS f95_id FROM f95_zone_mappings WHERE record_id = ?", [recordId], (err, row) => {
+      if (err) reject(err)
+      else resolve(row?.f95_id)
     })
   })
 
@@ -924,7 +934,7 @@ async function deleteDownloadedArt(recordId, appPath, isDev) {
 
 // Full cleanup (images + mappings + versions + game record)
 
-const deleteGameCompletely = async (recordId, appPath, isDev, { deleteArtworkFolder = false } = {}) => {
+const deleteGameCompletely = async (recordId, appPath, isDev, { deleteArtworkFolder = false, moveToWishlist = false } = {}) => {
   const warnings = [];
 
   try {
@@ -949,6 +959,9 @@ const deleteGameCompletely = async (recordId, appPath, isDev, { deleteArtworkFol
     ];
 
     const media = await withTransaction('games.delete', dbRun, async () => {
+      // Snapshot the catalog identity before its mappings are removed.
+      const wishlistGame = moveToWishlist ? await getGame(recordId, appPath, isDev) : null;
+      if (wishlistGame && !wishlistGame.f95_id) wishlistGame.f95_id = await getDirectF95Id(recordId);
       const files = await collectGameMedia(recordId);
       for (const tbl of tables) {
         await dbRun(`DELETE FROM ${tbl} WHERE record_id = ?`, [recordId]);
@@ -957,6 +970,13 @@ const deleteGameCompletely = async (recordId, appPath, isDev, { deleteArtworkFol
       await dbRun(`DELETE FROM versions WHERE record_id = ?`, [recordId]);
       const gameDelete = await dbRun(`DELETE FROM games WHERE record_id = ?`, [recordId]);
       if (!gameDelete.changes) throw new Error("Game record was not removed");
+
+      if (wishlistGame) {
+        // Wishlist rejects Library titles. Keep both writes in one transaction so
+        // a rejected Wishlist insert restores the Library record and its mappings.
+        const result = await addWishlistEntry({ ...wishlistGame, banner_url: wishlistGame.f95_banner });
+        if (!result.success) throw new Error("Could not add this title to Wishlist");
+      }
 
       return files;
     }, { immediate: true });

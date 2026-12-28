@@ -35,6 +35,25 @@ const getDbGet = (sql, params = []) => new Promise((resolve, reject) => {
 })
 
 describe('deleteGameCompletely purges all tables', () => {
+  it('moves the title and its identity into Wishlist in the same transaction', async () => {
+    const dataDir = await openFreshDatabase()
+    await insertGame(1, 'Move Me')
+    await getDbGet('INSERT INTO f95_zone_mappings (record_id, f95_id) VALUES (1, 42)')
+
+    expect(await deleteGameCompletely(1, dataDir, false, { moveToWishlist: true })).toMatchObject({ success: true })
+    expect(await getDbGet('SELECT * FROM games WHERE record_id = 1')).toBeNull()
+    expect(await getDbGet('SELECT title, creator, f95_id FROM wishlist_entries')).toEqual({ title: 'Move Me', creator: 'TestCreator', f95_id: 42 })
+  })
+
+  it('keeps the Library record if the Wishlist write fails', async () => {
+    const dataDir = await openFreshDatabase()
+    await insertGame(1, 'Keep Me')
+    await getDbGet("CREATE TRIGGER reject_wishlist BEFORE INSERT ON wishlist_entries BEGIN SELECT RAISE(ABORT, 'fixture rejected Wishlist write'); END")
+
+    expect(await deleteGameCompletely(1, dataDir, false, { moveToWishlist: true })).toMatchObject({ success: false })
+    expect(await getDbGet('SELECT title FROM games WHERE record_id = 1')).toEqual({ title: 'Keep Me' })
+  })
+
   it('removes untracked downloaded art for the deleted title only', async () => {
     const dataDir = await openFreshDatabase()
     await insertGame(1)

@@ -35,23 +35,23 @@ test.each([
   const open = () => {
     if (page) fireEvent.click(screen.getByRole('button', { name: 'More game actions' }))
     fireEvent.click(page
-      ? screen.getByText(deleteFiles ? 'Delete Title and Files' : 'Remove Title from Library')
-      : screen.getByRole('button', { name: deleteFiles ? 'Delete Title' : 'Remove Title' }))
+      ? screen.getByText(deleteFiles ? 'Delete Title and Files' : 'Delete Files and Move to Wishlist')
+      : screen.getByRole('button', { name: deleteFiles ? 'Delete Title' : 'Delete Files and Move to Wishlist' }))
   }
   const confirm = () => {
-    const buttons = screen.getAllByRole('button', { name: deleteFiles ? 'Delete Everything' : 'Remove Title' })
+    const buttons = screen.getAllByRole('button', { name: deleteFiles ? 'Delete Everything' : 'Delete Files and Move to Wishlist' })
     fireEvent.click(buttons.at(-1))
   }
 
   open()
   expect(screen.getByRole('checkbox').checked).toBe(false)
-  if (deleteFiles) expect(screen.getByText(/Folders to delete:/).textContent).toContain('/disposable/v1')
-  else expect(screen.getByText(/Game files will be kept on disk/)).toBeTruthy()
+  expect(screen.getByText(/Folders to delete:/).textContent).toContain('/disposable/v1')
+  if (!deleteFiles) expect(screen.getByText(/added to Wishlist/)).toBeTruthy()
   fireEvent.click(screen.getAllByRole('button', { name: 'Cancel' }).at(-1))
   expect(deleteTitle).not.toHaveBeenCalled()
   open()
   await act(async () => confirm())
-  expect(deleteTitle).toHaveBeenLastCalledWith({ recordId: 7, deleteFiles, deleteArtworkFolder: false })
+  expect(deleteTitle).toHaveBeenLastCalledWith({ recordId: 7, deleteFiles: true, moveToWishlist: !deleteFiles, deleteArtworkFolder: false })
   expect(screen.getByText('Fixture refused')).toBeTruthy()
   expect(onBack).not.toHaveBeenCalled()
   expect(closeWindow).not.toHaveBeenCalled()
@@ -60,6 +60,6 @@ test.each([
   open()
   fireEvent.click(screen.getByRole('checkbox'))
   await act(async () => confirm())
-  expect(deleteTitle).toHaveBeenLastCalledWith({ recordId: 7, deleteFiles, deleteArtworkFolder: true })
+  expect(deleteTitle).toHaveBeenLastCalledWith({ recordId: 7, deleteFiles: true, moveToWishlist: !deleteFiles, deleteArtworkFolder: true })
   expect(page ? onBack : closeWindow).toHaveBeenCalledTimes(1)
 })
