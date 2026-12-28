@@ -61,3 +61,13 @@ test('the grant uses the well-known Users SID, not a localised name', () => {
   expect(nsh).toContain('*S-1-5-32-545')
   expect(nsh).not.toMatch(/icacls[^\n]*"Users:/)
 })
+
+test('the Fork update strips the elevation helper suffix before validating the requested directory', () => {
+  const start = nsh.indexOf('!insertmacro GetDParameter $3')
+  const end = nsh.indexOf('!insertmacro verifyAtlasUpdateTarget', start)
+  const initializeTarget = nsh.slice(start, end)
+  expect(start).toBeGreaterThan(-1)
+  expect(end).toBeGreaterThan(start)
+  expect(initializeTarget).toMatch(/\$\{Do\}[\s\S]+StrCpy \$3 \$3 -1[\s\S]+\$\{Loop\}/)
+  expect(initializeTarget.indexOf('${Loop}')).toBeLessThan(initializeTarget.indexOf('StrCpy $atlasRequestedDirectory $3'))
+})

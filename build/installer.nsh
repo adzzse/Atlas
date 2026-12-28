@@ -24,8 +24,17 @@
   ${If} ${isUpdated}
     !ifdef ATLAS_FORK_NSIS_UPDATES
       !insertmacro GetDParameter $3
+      ; The bundled Elevate helper appends a space when forwarding arguments.
+      ; Remove the command-line suffix before checking a possible closing quote.
+      ${Do}
+        StrCpy $4 $3 1 -1
+        ${If} $4 != " "
+        ${AndIf} $4 != "$\t"
+          ${Break}
+        ${EndIf}
+        StrCpy $3 $3 -1
+      ${Loop}
       ; Node quotes the whole /D argument for paths containing whitespace.
-      StrCpy $4 $3 1 -1
       ${If} $4 == '"'
         StrCpy $3 $3 -1
       ${EndIf}

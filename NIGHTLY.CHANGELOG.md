@@ -12,6 +12,7 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 - The Install menu can add a catalog title to the Library as uninstalled without downloading game files.
 
 ### Fixed
+- Windows: accept the registered Fork update path after the elevation helper forwards it.
 - Windows: restore in-app NSIS updates for the registered all-users Fork installation. Portable and moved copies use the manual ZIP.
 - F95zone About preserves inline bold alongside the source text alignment.
 - F95zone About keeps the source text alignment and refreshes truncated descriptions copied into installed game records.
