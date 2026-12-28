@@ -105,10 +105,10 @@ function nodes(node, matches) {
 test('all structured install/import paths use the collection-resolved layout', () => {
   const source = fs.readFileSync(new URL('../electron/ipc/importer.js', import.meta.url), 'utf8')
   const calls = nodes(parse(source, { ecmaVersion: 'latest' }), (node) =>
-    node.type === 'CallExpression' && node.callee.name === 'buildStructuredImportPath')
-  expect(calls).toHaveLength(6)
-  expect(calls.map((call) => call.arguments[1].name)).toEqual([
-    'resolvedFormat', 'resolvedFormat', 'resolvedFormat', 'resolvedFormat', 'format', 'resolvedFormat',
+    node.type === 'CallExpression' && node.callee.name === 'archiveInstallLayout')
+  expect(calls).toHaveLength(5)
+  expect(calls.map((call) => call.arguments[0].properties.find(({ key }) => key.name === 'format').value.name)).toEqual([
+    'resolvedFormat', 'resolvedFormat', 'resolvedFormat', 'format', 'resolvedFormat',
   ])
 })
 
@@ -131,7 +131,10 @@ test('read-only preview resolves existing catalog membership and validates repla
     buildCatalogRecordDeps: () => ({}), resolveCatalogRecord: async () => ({ recordId: 1 }),
     dbGet: async () => ({ game_path: path.join('D:/OldLibrary', 'Studio', 'Game', 'v1') }),
     resolveLibraryFolderStructure: collections.resolveLibraryFolderStructure,
-    buildStructuredImportPath, normalizeVersionName, sanitizePathSegment, toPositiveInteger,
+    archiveInstallLayout: async ({ root, format, game }) => ({
+      path: `${buildStructuredImportPath(root, format, game)} (1)`,
+    }),
+    normalizeVersionName, sanitizePathSegment, toPositiveInteger,
     getUniquePath: (candidate) => `${candidate} (1)`,
   })
   const fromCatalog = await preview(null, { game, version: 'v2' })

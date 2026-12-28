@@ -1564,6 +1564,7 @@ const GameDetailPage = ({ game, onBack, onRefresh, onWishlistChanged, openRating
           <LibraryDestination
             game={game} recordId={importPanelMode === 'local' ? game.record_id : null}
             version={importPanelMode === 'catalog' ? catalogImportVersion : localImportVersion}
+            archiveAdd={importPanelMode === 'catalog' ? isArchiveSourcePath(catalogImportPath, localArchiveExtensions) : localImportIsArchive && !localReplaceExisting}
             collectionId={importCollectionId} onCollectionChange={setImportCollectionId}
             replaceVersionId={importPanelMode === 'local' && localReplaceExisting ? localReplaceVersionId || null : null}
           />

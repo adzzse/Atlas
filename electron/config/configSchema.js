@@ -151,6 +151,7 @@ const buildDefaultConfig = (dataDir = '') => ({
     gameExtensions: 'exe,swf,flv,f4v,rag,cmd,bat,jar,html',
     extractionExtensions: 'zip,7z,rar',
     libraryFolderStructure: '{creator}/{title}/{version}',
+    multiVersionLibraryFolderStructure: '{title}/{version}',
     // Whether the user has ever been SHOWN libraryFolderStructure, as opposed to
     // having it applied to them. The default above is a real decision — it nests
     // every install three levels deep — and it was being made silently, so

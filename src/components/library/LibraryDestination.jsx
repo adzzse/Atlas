@@ -5,7 +5,7 @@ import { useCollections } from '../../hooks/useCollections.js'
 // including membership overrides, rather than duplicating its naming rules.
 export default function LibraryDestination({
   game, recordId, downloadId, version, collectionId, onCollectionChange,
-  format, replaceVersionId, label = 'Destination',
+  format, replaceVersionId, archiveAdd = false, label = 'Destination',
 }) {
   const { collections, error: collectionsError } = useCollections()
   const selectId = useId()
@@ -17,7 +17,7 @@ export default function LibraryDestination({
       f95Id: game?.f95Id || game?.f95_id, lcId: game?.lcId || game?.lc_id,
       steamId: game?.steamId || game?.steam_id, gogId: game?.gogId || game?.gog_id,
     },
-    recordId, downloadId, version, collectionId, format, replaceVersionId,
+    recordId, downloadId, version, collectionId, format, replaceVersionId, archiveAdd,
   })
 
   // Ignore an older reply after a version/collection edit or closing the form.
@@ -53,6 +53,12 @@ export default function LibraryDestination({
         <p className={`mt-1 break-all font-mono ${preview?.success === false ? 'text-danger' : 'text-text'}`}>
           {preview?.path || preview?.error || 'Calculating destination…'}
         </p>
+        {preview?.relocation && (
+          <div className="mt-2 break-all text-muted">
+            Move the existing version from <span className="font-mono">{preview.relocation.from}</span> to{' '}
+            <span className="font-mono">{preview.relocation.to}</span> after extraction.
+          </div>
+        )}
       </div>
     </div>
   )

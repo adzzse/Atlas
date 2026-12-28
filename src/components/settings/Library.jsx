@@ -17,6 +17,7 @@ const Library = () => {
   const [gameExtensions, setGameExtensions] = useState(
     "exe,swf,flv,f4v,rag,cmd,bat,jar,html",
   );
+  const [multiVersionStructure, setMultiVersionStructure] = useState('{title}/{version}')
   const [libraryFolderStructure, setLibraryFolderStructure] = useState(
     "{creator}/{title}/{version}",
   );
@@ -43,6 +44,7 @@ const Library = () => {
       setLibraryFolderStructure(
         lib.libraryFolderStructure || "{creator}/{title}/{version}",
       );
+      setMultiVersionStructure(lib.multiVersionLibraryFolderStructure || "{title}/{version}");
       setExtractionExtensions(lib.extractionExtensions || "zip,7z,rar");
       setSevenZipPath(lib.sevenZipPath || ""); // ← added
       setAutoInstallPrompt(
@@ -280,6 +282,25 @@ const Library = () => {
           {"{engine}"}, {"{f95Id}"}, {"{atlasId}"}.
           <br />
           Example: {"{f95Id}/{creator}/{title}/{version}"}
+        </p>
+      </div>
+
+      <div>
+        <label className="block mb-1" htmlFor="multi-version-library-structure">Multi-version Library Structure</label>
+        <input
+          id="multi-version-library-structure"
+          type="text"
+          className="w-full bg-secondary border border-border p-2 rounded"
+          value={multiVersionStructure}
+          onChange={(event) => setMultiVersionStructure(event.target.value)}
+          onBlur={() => {
+            const format = /\{\s*version\s*\}/i.test(multiVersionStructure) ? multiVersionStructure.trim() : '{title}/{version}'
+            setMultiVersionStructure(format)
+            saveLibrarySetting('multiVersionLibraryFolderStructure', format)
+          }}
+        />
+        <p className="text-xs opacity-60 mt-1">
+          Used when installing or extracting another version of a Library title. Include {"{version}"} to give each version its own folder.
         </p>
       </div>
 

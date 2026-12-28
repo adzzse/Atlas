@@ -1161,4 +1161,4 @@ function registerGamesHandlers(ctx) {
   })
 }
 
-module.exports = { registerGamesHandlers, launchGame, launchTrustedVersion, broadcastGameDeleted }
+module.exports = { registerGamesHandlers, launchGame, launchTrustedVersion, broadcastGameDeleted, getRunningGames }

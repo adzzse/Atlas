@@ -1179,6 +1179,7 @@ const GameDetailWindow = () => {
             </label>
             <LibraryDestination
               game={game} recordId={game.record_id} version={addVersionDraft.version}
+              archiveAdd={/\.(zip|7z|rar)$/i.test(addVersionDraft.sourcePath || '')}
               collectionId={addVersionDraft.collectionId ?? null}
               onCollectionChange={(collectionId) => setAddVersionDraft((current) => ({ ...current, collectionId }))}
             />

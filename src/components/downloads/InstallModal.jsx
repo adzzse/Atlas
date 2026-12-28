@@ -253,13 +253,16 @@ export default function InstallModal({ item, suggestion, open, onClose, onInstal
               <span className="text-xs">
                 <span className="text-text">Keep both versions</span>
                 <span className="block text-muted">
-                  The existing build stays where it is.
+                  Keeps the existing build. Atlas may move it into its own version folder after extraction.
                 </span>
               </span>
             </label>
           </div>
 
-          <LibraryDestination downloadId={item.id} version={version} collectionId={collectionId} onCollectionChange={setCollectionId} />
+          <LibraryDestination
+            downloadId={item.id} version={version} collectionId={collectionId} onCollectionChange={setCollectionId}
+            archiveAdd={mode === 'add'} replaceVersionId={mode === 'replace' ? replaceVersionId || soleReplaceTarget?.versionId : null}
+          />
 
           <label className="flex items-start gap-2 cursor-pointer">
             <input

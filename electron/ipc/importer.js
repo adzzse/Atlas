@@ -45,7 +45,8 @@ const { buildDefaultConfig } = require('../config/configSchema')
 const { resolveCatalogRecord, ensureCatalogRecord } = require('../library/catalogRecord')
 const { getCatalogEntryByRef } = require('../db/catalogEntry')
 const { BROWSE_MODE_ENABLED } = require('../features')
-const { withTransaction } = require('../db/writeLock')
+const { withTransaction, withWriteLock } = require('../db/writeLock')
+const { planArchiveLayout, archiveStagePath, placeArchiveLayout, contains, pathKey } = require('../library/archiveLayout')
 const { getWishlistEntry, removeWishlistEntry } = require('../db/wishlist')
 const { toCatalogRef, describeCatalogRef } = require('../library/catalogRef')
 const {
@@ -253,6 +254,82 @@ const dbRun = (db, sql, params = []) =>
       else resolve(this);
     });
   });
+
+// Resolve all archive entry points from the real Library record, even when
+// the caller only has catalog metadata or a batch scan row.
+async function archiveInstallLayout({ root, format, config, game, recordId, add }) {
+  const versions = add && recordId ? await new Promise((resolve, reject) => {
+    dbModule.db.all(
+      'SELECT rowid AS version_id, version, game_path, exec_path, source FROM versions WHERE record_id = ?',
+      [recordId],
+      (err, rows) => err ? reject(err) : resolve(rows),
+    );
+  }) : [];
+  const layout = planArchiveLayout({
+    root, format, game, versions, add,
+    multiFormat: config?.Library?.multiVersionLibraryFolderStructure,
+  });
+  const reserved = layout.move ? pathKey(layout.move.to) : null;
+  let destination = getUniquePath(layout.path);
+  if (reserved && pathKey(destination) === reserved) destination = getUniquePath(layout.path + " (1)");
+  return { ...layout, path: destination, recordId, extractionPath: layout.staged ? archiveStagePath(root) : destination };
+}
+
+// Downloads of a flat title retain template naming. For an existing version
+// folder the prior parent is authoritative even if the Library template changed.
+function downloadReplacementPath(root, defaultPath, previousPath, version) {
+  const previousParent = path.dirname(path.resolve(previousPath));
+  if (!contains(root, previousParent) || pathKey(previousParent) === pathKey(path.dirname(defaultPath))) return defaultPath;
+  return getUniquePath(path.join(previousParent, sanitizePathSegment(version)));
+}
+
+// Hold the database write lock through rollback and update only paths on
+// the old row, preserving its ID, saves, playtime and selection.
+async function saveArchiveVersion(layout, stagedPath, versionGame, recordId, save) {
+  if (!layout?.staged) return save(versionGame, recordId);
+  if (String(recordId) !== String(layout.recordId)) throw new Error("The target Library title changed during extraction.");
+  const db = dbModule.db;
+  const run = (sql, params) => dbRun(db, sql, params);
+  const moved = layout.move;
+  const exec = versionGame.execPath;
+  if (!exec || !isStrictlyInsidePath(stagedPath, exec)) throw new Error("No launchable file was found in the new version.");
+  const installed = {
+    ...versionGame,
+    folder: layout.path,
+    execPath: path.join(layout.path, path.relative(stagedPath, exec)),
+  };
+  return withWriteLock("archive.layout", () => placeArchiveLayout({
+    layout, stagedPath, finalPath: layout.path,
+    persist: (place) => withTransaction("archive.paths", run, async () => {
+      if (moved && require("./games").getRunningGames().some((entry) => String(entry.recordId) === String(recordId))) {
+        throw new Error("Close this game before moving its installed version.");
+      }
+      const record = await dbGet(db, "SELECT record_id FROM games WHERE record_id = ?", [recordId]);
+      if (!record) throw new Error("The target Library title was removed during extraction.");
+      const rows = await new Promise((resolve, reject) => {
+        db.all("SELECT rowid AS version_id, game_path FROM versions WHERE game_path IS NOT NULL AND game_path <> ''", [], (err, entries) =>
+          err ? reject(err) : resolve(entries));
+      });
+      const occupied = rows.filter((entry) => entry.version_id !== moved?.version_id);
+      const conflicts = occupied.some(({ game_path: folder }) =>
+        [layout.path, moved?.game_path, moved?.to].filter(Boolean)
+          .some((target) => contains(folder, target) || contains(target, folder)));
+      if (conflicts) throw new Error("A version folder overlaps another Library installation.");
+      if (moved) {
+        if (!isStrictlyInsidePath(moved.game_path, moved.exec_path || moved.game_path)) {
+          throw new Error("The original executable is outside the installed version folder.");
+        }
+        const updated = await run(
+          "UPDATE versions SET game_path = ?, exec_path = ? WHERE rowid = ? AND record_id = ? AND game_path = ? AND exec_path = ?",
+          [moved.to, path.join(moved.to, path.relative(moved.game_path, moved.exec_path)), moved.version_id, recordId, moved.game_path, moved.exec_path],
+        );
+        if (updated.changes !== 1) throw new Error("The installed version changed during extraction.");
+      }
+      await place();
+      return save(installed, recordId);
+    }, { immediate: true }),
+  }));
+}
 
 const calculatePathSizeSafe = async (targetPath) => {
   try {
@@ -2379,10 +2456,13 @@ ipcMain.handle("import-catalog-entry", async (event, payload = {}) => {
     let execPath = "";
     let relativeExec = "";
     const resolvedFormat = await resolveLibraryFolderStructure(destinationFormat, { recordId, collectionId: payload.collectionId });
-    const targetBase = getUniquePath(buildStructuredImportPath(targetLibrary, resolvedFormat, importGame));
     const extensions = getConfiguredGameExtensions(currentConfig);
     const archiveExtensions = getConfiguredExtractionExtensions(currentConfig);
     const sourceIsArchive = stat.isFile() && isArchiveFilePath(sourcePath, currentConfig);
+    const layout = await archiveInstallLayout({
+      root: targetLibrary, format: resolvedFormat, config: currentConfig, game: importGame, recordId, add: sourceIsArchive,
+    });
+    const targetBase = layout.extractionPath;
     if (stat.isFile() && !isArchiveFilePath(sourcePath, currentConfig)) {
       const ext = path.extname(sourcePath).toLowerCase().replace(/^\./, "");
       if (archiveExtensions.length > 0 && ["zip", "7z", "rar"].includes(ext) && !archiveExtensions.includes(ext)) {
@@ -2467,15 +2547,19 @@ ipcMain.handle("import-catalog-entry", async (event, payload = {}) => {
     recordId = ensured.recordId;
 
     notify(`Saving ${importGame.title} ${version}...`, 85);
-    await upsertVersion(
-      {
-        version,
-        folder: gamePath,
-        execPath,
-        selectedValue: relativeExec,
-      },
-      recordId,
-    );
+    try {
+      await saveArchiveVersion(layout, gamePath, {
+        version, folder: gamePath, execPath, selectedValue: relativeExec,
+        ...(sourceIsArchive ? { source: "archive" } : {}),
+      }, recordId, layout.staged ? addVersion : upsertVersion);
+    } catch (error) {
+      if (layout.staged) await removePathIfExists(gamePath, targetLibrary);
+      throw error;
+    }
+    if (layout.staged) {
+      gamePath = layout.path;
+      execPath = path.join(gamePath, relativeExec);
+    }
 
     const collectionWarning = await saveInstallCollection(recordId, payload.collectionId);
     // A Browse drop bypasses downloads-install. Wait until the version and
@@ -2612,6 +2696,8 @@ ipcMain.handle("import-local-game-version", async (event, payload = {}) => {
     };
 
     const resolvedFormat = await resolveLibraryFolderStructure(destinationFormat, { recordId, collectionId: payload.collectionId });
+    const sourceIsArchive = stat.isFile() && isArchiveFilePath(sourcePath, currentConfig);
+    let layout;
     let targetBase;
     if (replaceExisting && replaceRow?.game_path) {
       // Replacing an existing version: place the new files in the SAME folder
@@ -2628,11 +2714,13 @@ ipcMain.handle("import-local-game-version", async (event, payload = {}) => {
       if (!targetLibrary || !fs.existsSync(targetLibrary)) {
         targetLibrary = path.join(dataDir, "games");
       }
-      targetBase = getUniquePath(buildStructuredImportPath(targetLibrary, resolvedFormat, importGame));
+      layout = await archiveInstallLayout({
+        root: targetLibrary, format: resolvedFormat, config: currentConfig, game: importGame, recordId, add: sourceIsArchive,
+      });
+      targetBase = layout.extractionPath;
     }
     const extensions = getConfiguredGameExtensions(currentConfig);
     const archiveExtensions = getConfiguredExtractionExtensions(currentConfig);
-    const sourceIsArchive = stat.isFile() && isArchiveFilePath(sourcePath, currentConfig);
     console.log("[LocalImport] Starting import", {
       recordId,
       sourcePath,
@@ -2757,7 +2845,14 @@ ipcMain.handle("import-local-game-version", async (event, payload = {}) => {
       const folderSize = await calculatePathSizeSafe(gamePath);
       if (folderSize !== null) await updateFolderSize(recordId, version, folderSize);
     } else {
-      await upsertVersion({ version, folder: gamePath, execPath, selectedValue: relativeExec }, recordId);
+      await saveArchiveVersion(layout, gamePath, {
+        version, folder: gamePath, execPath, selectedValue: relativeExec,
+        ...(sourceIsArchive ? { source: "archive" } : {}),
+      }, recordId, layout?.staged ? addVersion : upsertVersion);
+      if (layout?.staged) {
+        gamePath = layout.path;
+        execPath = path.join(gamePath, relativeExec);
+      }
     }
     importCommitted = true;
     const collectionWarning = await saveInstallCollection(recordId, payload.collectionId);
@@ -3736,6 +3831,7 @@ async function runGameImport(event, params, session) {
       const sourceCleanupRoot = game.sourceRoot || sourceRoot;
 
       let archiveToDeleteAfterImport = null;
+      let archiveLayout;
 
       // ── Structured move (non-archive) ───────────────────────────────────────
       // `game.externalState` marks a row that came from another library manager:
@@ -3814,11 +3910,17 @@ async function runGameImport(event, params, session) {
 
         const zipPath = resolveArchivePathForImport(game, archiveFilename);
 
-        let extractPath = buildStructuredImportPath(
-          targetLibrary,
-          resolvedFormat,
-          game,
-        );
+        archiveLayout = await archiveInstallLayout({
+          root: targetLibrary, format: resolvedFormat, config: liveConfig, game,
+          recordId: layoutRecordId, add: Boolean(layoutRecordId && !game.replaceVersion && !game.replaceVersionId && !steamImport && !gogImport && !game.externalState),
+        });
+        let extractPath = archiveLayout.extractionPath;
+        if (layoutRecordId && game.replaceVersion) {
+          const old = game.replaceVersionId
+            ? await dbGet(db, "SELECT game_path FROM versions WHERE rowid = ? AND record_id = ?", [game.replaceVersionId, layoutRecordId])
+            : await getVersionForRecord(layoutRecordId, game.replaceVersion);
+          if (old?.game_path) extractPath = downloadReplacementPath(targetLibrary, extractPath, old.game_path, game.version);
+        }
         if (fs.existsSync(extractPath)) {
           const originalPath = extractPath;
           extractPath = getUniquePath(extractPath);
@@ -4038,6 +4140,7 @@ async function runGameImport(event, params, session) {
       // prior steam import, or an Atlas/f95 title listing this appid in its
       // external_ids), attach to that record so it shows as an extra version
       // instead of a duplicate title — even when the names differ.
+      if (archiveLayout?.staged) recordId ||= archiveLayout.recordId;
       if (!recordId && steamId) {
         const steamMergeRecordId =
           (game.existingRecordId &&
@@ -4111,6 +4214,7 @@ async function runGameImport(event, params, session) {
         in_place: (steamImport || gogImport) ? 1 : game.in_place,
         inPlace: (steamImport || gogImport) ? true : game.inPlace || (!game.isArchive && !moveFoldersToLibrary),
         sourceType: steamImport ? "steam" : gogImport ? "gog" : game.sourceType,
+        ...(game.isArchive && !game.replaceVersion ? { source: "archive" } : {}),
         ...(steamId ? {
           source: "steam",
           sourceAppId: steamId,
@@ -4149,7 +4253,18 @@ async function runGameImport(event, params, session) {
           : false;
       }
       let savedVersionResult = null;
-      if (bulkReplaceRow) {
+      if (archiveLayout?.staged) {
+        throwIfImportCanceled(session);
+        try {
+          savedVersionResult = await saveArchiveVersion(archiveLayout, gamePath, versionGame, recordId, addVersion);
+        } catch (error) {
+          await removePathIfExists(gamePath, targetLibrary);
+          throw error;
+        }
+        execPath = path.join(archiveLayout.path, path.relative(gamePath, execPath));
+        gamePath = archiveLayout.path;
+        session.cleanupPaths = [];
+      } else if (bulkReplaceRow) {
         savedVersionResult = await updateVersion(
           {
             ...versionGame,
@@ -4979,17 +5094,26 @@ ipcMain.handle("preview-library-path", async (event, payload = {}) => {
     }
     const version = normalizeVersionName(payload.version || suggestedVersion || game.version);
     const format = await resolveLibraryFolderStructure(payload.format || currentConfig?.Library?.libraryFolderStructure || buildDefaultConfig().Library.libraryFolderStructure, { recordId, collectionId: payload.collectionId });
-    if (recordId && payload.replaceVersionId != null) {
-      const previous = await dbGet(dbModule.db, `SELECT game_path FROM versions WHERE rowid = ? AND record_id = ?`, [toPositiveInteger(payload.replaceVersionId), recordId]);
-      if (!previous?.game_path) return { success: false, error: "Replacement version not found" };
+    const previous = recordId && payload.replaceVersionId != null
+      ? await dbGet(dbModule.db, `SELECT game_path FROM versions WHERE rowid = ? AND record_id = ?`, [toPositiveInteger(payload.replaceVersionId), recordId])
+      : null;
+    if (recordId && payload.replaceVersionId != null && !previous?.game_path) return { success: false, error: "Replacement version not found" };
+    if (previous && payload.downloadId == null) {
       return { success: true, path: getUniquePath(path.join(path.dirname(path.resolve(previous.game_path)), sanitizePathSegment(version))) };
     }
-    const destination = buildStructuredImportPath(root, format, {
-      ...game, f95Id: game.f95Id || game.f95_id,
-      creator: game.creator || game.developer || game.steam_developer,
-      title: game.title || game.name, version,
+    const layout = await archiveInstallLayout({
+      root, format, config: currentConfig, recordId,
+      game: {
+        ...game, f95Id: game.f95Id || game.f95_id,
+        creator: game.creator || game.developer || game.steam_developer,
+        title: game.title || game.name, version,
+      },
+      add: payload.archiveAdd === true && !previous,
     });
-    return { success: true, path: getUniquePath(destination) };
+    return {
+      success: true, path: previous ? downloadReplacementPath(root, layout.path, previous.game_path, version) : layout.path,
+      ...(layout.move ? { relocation: { from: layout.move.game_path, to: layout.move.to } } : {}),
+    };
   } catch (error) {
     return { success: false, error: error.message || String(error) };
   }
@@ -5054,6 +5178,7 @@ ipcMain.handle("downloads-install", async (event, { id, version, onComplete, kee
     };
   }
   installInProgress = id;
+  let stagedLayout;
 
   try {
     // Clear any error left by a previous attempt before doing anything else.
@@ -5253,20 +5378,33 @@ ipcMain.handle("downloads-install", async (event, { id, version, onComplete, kee
     // indistinguishable on disk.
     // console.log('[downloads-install] record:', JSON.stringify(record, null, 2));
     const resolvedFormat = await resolveLibraryFolderStructure(currentConfig?.Library?.libraryFolderStructure, { recordId, collectionId });
-    const targetBase = getUniquePath(
-      buildStructuredImportPath(
-        targetLibrary,
-        resolvedFormat,
-        {
-          f95Id: record.f95_id || record.f95Id || "",
-          atlasId: record.atlas_id || record.atlasId || "",
-          engine: record.engine || "Unknown",
-          creator: record.creator,
-          title: record.title,
-          version: finalVersion,
-        },
-      ),
-    );
+    const { chooseReplaceTarget, describeReplaceOutcome } = require("../downloads/replaceTarget");
+    const replaceChoice = onComplete === "replace" ? chooseReplaceTarget({
+      versions: record.versions,
+      selectedVersionId: record.selected_version_id,
+      requestedVersionId: replaceVersionId,
+    }) : null;
+    const replaceTarget = replaceChoice?.version || "";
+    const replaceTargetId = replaceChoice?.versionId ?? null;
+    const previous = record.versions?.find((entry) => String(entry.version_id) === String(replaceTargetId));
+    const layout = await archiveInstallLayout({
+      root: targetLibrary, format: resolvedFormat, config: currentConfig, recordId,
+      game: {
+        f95Id: record.f95_id || record.f95Id,
+        atlasId: record.atlas_id || record.atlasId,
+        lcId: record.lc_id || record.lcId || record.lewdCornerId,
+        engine: record.engine,
+        creator: record.creator,
+        title: record.title,
+        version: finalVersion,
+      },
+      add: onComplete !== "replace",
+    });
+    // A replacement of a chapter stays alongside its sibling chapters.
+    const targetBase = previous?.game_path
+      ? downloadReplacementPath(targetLibrary, layout.path, previous.game_path, finalVersion)
+      : layout.extractionPath;
+    if (layout.staged) stagedLayout = layout;
 
     await downloadManager.setItemState(id, "extracting", { error: "" });
 
@@ -5318,48 +5456,13 @@ ipcMain.handle("downloads-install", async (event, { id, version, onComplete, kee
     const execPath = relativeExec ? path.join(gamePath, relativeExec) : "";
     const folderSize = await calculatePathSizeSafe(gamePath);
 
-    // Which build this replaces. Decided by electron/downloads/replaceTarget.js
-    // rather than inline: this chooses a directory to DELETE, and the inline
-    // version filtered on `entry.is_installed` while getGame() emits
-    // `isInstalled`, so it silently targeted whichever row came first. The
-    // chooser is pure and tested, and it refuses to guess between several
-    // installed builds instead of picking one.
-    const { chooseReplaceTarget, describeReplaceOutcome } =
-      require("../downloads/replaceTarget");
-    let replaceTarget = "";
-    let replaceTargetId = null;
-    let replaceChoice = null;
-    if (onComplete === "replace") {
-      replaceChoice = chooseReplaceTarget({
-        versions: record.versions,
-        selectedVersionId: record.selected_version_id,
-        // The install modal asks which version to replace; an inferred answer
-        // is only the fallback for a caller that did not.
-        requestedVersionId: replaceVersionId,
-      });
-      replaceTarget = replaceChoice.version;
-      replaceTargetId = replaceChoice.versionId;
-      console.log("[downloads-install] replace target", JSON.stringify({
-        recordId: recordId,
-        requestedVersionId: replaceVersionId,
-        selectedVersionId: record.selected_version_id,
-        chosen: replaceTarget,
-        chosenId: replaceTargetId,
-        reason: replaceChoice.reason,
-        versionCount: Array.isArray(record.versions) ? record.versions.length : 0,
-      }));
+    const addResult = await saveArchiveVersion(layout, gamePath, {
+      version: finalVersion, folder: gamePath, execPath, folderSize, in_place: 1, source: "download",
+    }, recordId, addVersion);
+    if (layout.staged) {
+      gamePath = layout.path;
+      stagedLayout = null;
     }
-    const addResult = await addVersion(
-      {
-        version: finalVersion,
-        folder: gamePath,
-        execPath,
-        folderSize,
-        in_place: 1,
-        source: "download",
-      },
-      recordId,
-    );
     // addVersion resolves { version }, not a string. Reading it as a string put
     // "[object Object]" into the version column and the replacement audit.
     // It can also differ from what we asked for, since addVersion renames for
@@ -5550,6 +5653,7 @@ ipcMain.handle("downloads-install", async (event, { id, version, onComplete, kee
       collectionWarning,
     };
   } catch (err) {
+    if (stagedLayout) await removePathIfExists(stagedLayout.extractionPath, stagedLayout.root);
     // A canceled password prompt leaves the verified download ready to install.
     if (isImportCancelledError(err)) {
       await downloadManager.setItemState(id, "ready", { error: "" });
@@ -5573,6 +5677,9 @@ ipcMain.handle("downloads-install", async (event, { id, version, onComplete, kee
 // on the exported handler so the default export (registerImporterHandlers) is
 // unchanged. Not for production use.
 module.exports.__testables = {
+  // Filesystem and SQLite relocation can be tested without any IPC or extractor.
+  archiveInstallLayout,
+  saveArchiveVersion,
   libraryMoveDestination,
   clampInteger,
   getUrlHost,

@@ -113,7 +113,7 @@ function findCall(node, matcher) {
   return null
 }
 
-test('downloads-install passes required fields in buildStructuredImportPath', () => {
+test('downloads-install passes required fields to the Library layout planner', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'electron', 'ipc', 'importer.js'), 'utf8')
   const ast = acorn.parse(src, { ecmaVersion: 'latest' })
 
@@ -125,11 +125,11 @@ test('downloads-install passes required fields in buildStructuredImportPath', ()
   const handlerCall = findCall(ast, isDownloadsInstallHandle)
   if (!handlerCall) throw new Error('ipcMain.handle("downloads-install", ...) not found')
 
-  const buildCall = findCall(handlerCall, (n) => n.callee?.name === 'buildStructuredImportPath')
-  if (!buildCall) throw new Error('buildStructuredImportPath not called inside downloads-install handler')
+  const layoutCall = findCall(handlerCall, (n) => n.callee?.name === 'archiveInstallLayout')
+  if (!layoutCall) throw new Error('Library layout planner not called inside downloads-install handler')
 
-  const obj = buildCall.arguments.find((a) => a.type === 'ObjectExpression')
-  if (!obj) throw new Error('buildStructuredImportPath was not given an object literal')
+  const obj = layoutCall.arguments[0]?.properties.find((prop) => prop.key.name === 'game')?.value
+  if (obj?.type !== 'ObjectExpression') throw new Error('Library layout planner did not receive game fields')
 
   const keys = obj.properties.map((p) => p.key.name)
   const required = ['f95Id', 'atlasId', 'engine', 'creator', 'title', 'version']
