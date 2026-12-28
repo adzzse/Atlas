@@ -28,16 +28,6 @@ Atlas is for the user that wants ease of use, quality of life and have the softw
 
 For discussion about future releases and new features please visit our [Discord Server](https://discord.gg/XpTHvYbYyz).
 
-We have an threads here: [F95Zone](https://f95zone.to/threads/305805/) & [LewdCorner](https://lewdcorner.com/threads/23964/)
-
-## Adult / Lewd Game Support
-Atlas includes optional support for browsing and managing adult-oriented games and visual novels, with metadata sourced from:
-- [F95Zone](https://f95zone.to/)
-- [LewdCorner](https://www.lewdcorner.com/)
-- [Steam](https://store.steampowered.com/)
-
-This mode is opt-in. Atlas does not host, produce, or distribute any of the underlying game files or adult imagery — all content is sourced and loaded directly from the third-party sites listed above. Atlas does not store, cache, or host any images or videos; all such media remains hosted on, and is loaded directly from, the originating third-party site. Atlas only stores text-based metadata (titles, tags, descriptions, links, etc.) locally; it is the user's responsibility to comply with the laws and platform policies applicable to them.
-
 ## Data Storage & Updates
 All game metadata is stored locally in a SQLite database on your machine. Atlas periodically syncs with supported sources (including F95Zone and LewdCorner) multiple times a day to keep metadata, tags, and listings up to date.
 
