@@ -15,8 +15,8 @@ const versionLabel = value => String(value || '').trim().toLowerCase()
 // Recheck same-version edits daily. Briefly reuse a recent download even if
 // the catalog and the thread disagree about the version.
 function shouldRefreshChangelog(snapshot, latestVersion) {
-  // Old snapshots can display offline while About retrieves the alignment.
-  if (snapshot.overview === null || snapshot.overviewLayout === null) return true
+  // Older snapshots can display offline while About retrieves the bold spans.
+  if (snapshot.overview === null || snapshot.overviewLayout === null || Array.isArray(snapshot.overviewLayout)) return true
   const age = Date.now() - snapshot.fetchedAt
   const saved = versionLabel(snapshot.version)
   const latest = versionLabel(latestVersion)
@@ -131,6 +131,7 @@ export default function InfoPanel({ game, selectedVersion, latestVersion, isUpda
   const threadOverview = !game.has_local_overview && currentF95?.overview
   const description = threadOverview || htmlToText(game.overview)
   const overviewLayout = threadOverview && currentF95.overviewLayout
+  const overviewBlocks = Array.isArray(overviewLayout) ? overviewLayout : overviewLayout?.blocks
   const changelog = localChangelog || currentF95?.changelog
   const changelogStatus = !localChangelog && threadId && (currentF95 ? currentF95.status : 'Loading changelog from F95zone…')
 
@@ -172,8 +173,12 @@ export default function InfoPanel({ game, selectedVersion, latestVersion, isUpda
                 overflowWrap: 'anywhere',
               }}
             >
-              {overviewLayout?.length
-                ? overviewLayout.map(({ align, text }, index) => <div key={index} style={{ textAlign: align || undefined }}>{text}</div>)
+              {overviewBlocks?.length
+                ? overviewBlocks.map(({ align, text, runs }, index) => (
+                  <div key={index} style={{ textAlign: align || undefined }}>
+                    {runs ? runs.map(({ text, bold }, runIndex) => bold ? <strong key={runIndex}>{text}</strong> : text) : text}
+                  </div>
+                ))
                 : description}
             </div>
           ) : (

@@ -70,8 +70,8 @@ const { PLATFORM_TOKENS } = require("./groupClassifier");
 // Text with tags removed and entities collapsed enough for heading comparison.
 // Lives here rather than in the parser because line splitting has to happen
 // before this runs, and keeping them adjacent is what makes that order obvious.
-function stripTags(html) {
-  return String(html || "")
+function stripTags(html, trim = true) {
+  const text = String(html || "")
     .replace(/<[^>]*>/g, "")
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
@@ -79,8 +79,8 @@ function stripTags(html) {
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/gi, "'")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/\s+/g, " ");
+  return trim ? text.trim() : text;
 }
 
 // <br>, <br/>, <br />, <BR> - and <p>/</p>, which posters use interchangeably

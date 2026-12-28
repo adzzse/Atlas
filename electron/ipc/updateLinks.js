@@ -290,7 +290,7 @@ async function fetchUpdateLinks(threadId, reuseSession) {
     // when the title carries none; the tab then shows only the source name.
     version: parsed.version || "",
     overview: parsed.overview || "",
-    overviewLayout: parsed.overviewLayout || [],
+    overviewLayout: parsed.overviewLayout || { blocks: [] },
     changelog: parsed.changelog || "",
     changelogSaved: false,
     // Re-interleaved into POST ORDER. The selection splits one ordered list into

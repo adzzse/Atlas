@@ -9,6 +9,7 @@ the release it heads to; earlier labels mix the cycle and the candidate, as
 ## Fork — unreleased
 
 ### Fixed
+- F95zone About preserves inline bold alongside the source text alignment.
 - F95zone About keeps the source text alignment and refreshes truncated descriptions copied into installed game records.
 - F95zone About reads the full overview through inline formatting and keeps changelogs separate from developer notes and download links.
 - Full client check can sync Browse install flags, report incomplete game deletions, and preview and remove leftover image cache.

@@ -601,9 +601,9 @@ const POST_SECTION = /^(?:dev(?:eloper)?(?:['’]s)? notes?|thread updated|relea
 const STORY_BUILD = /^(?:(?:chapter|season|episode)\s+\d+\b|side story\s*[-:])/i;
 const SPOILER_TITLE = /<span\b[^>]*\bbbCodeSpoiler-button-title\b[^>]*>([\s\S]*?)<\/span>/i;
 
-// Keep version line breaks and labels from nested spoilers when flattening
-// the forum markup for the plain-text renderer.
-function postSectionText(html) {
+// Share spoiler, list, and line-break handling between plain changelogs and
+// structured overviews before converting inline text.
+function postSectionMarkup(html) {
   return html
     .replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
     .replace(/<button\b[^>]*>([\s\S]*?)<\/button>/gi, (_, button) => {
@@ -612,16 +612,53 @@ function postSectionText(html) {
     })
     .replace(/[\r\n\t]+/g, " ")
     .replace(/<br\s*\/?>|<\/(?:div|p|ul|ol|h[1-6])\s*>/gi, "\n")
-    .replace(/<li\b[^>]*>/gi, "\n• ")
+    .replace(/<li\b[^>]*>/gi, "\n• ");
+}
+
+// Changelogs and older overview consumers still expect plain text.
+function postSectionText(html) {
+  return postSectionMarkup(html)
     .split("\n")
-    .map(stripTags)
+    .map((line) => stripTags(line))
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
 
+// Preserve emphasis as text runs so the renderer never needs forum HTML.
+// Buffer spaces and line breaks until another word makes them significant.
+function overviewRuns(html) {
+  const runs = [];
+  let depth = 0;
+  let gap = "";
+  const append = (text, bold) => {
+    const previous = runs.at(-1);
+    if (!text) return;
+    if (previous && Boolean(previous.bold) === bold) previous.text += text;
+    else runs.push(bold ? { text, bold: true } : { text });
+  };
+  const tokens = postSectionMarkup(html).split(/(<\/?(?:b|strong)\b[^>]*>|\n)/gi);
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (index % 2) {
+      if (token === "\n") gap = gap.startsWith("\n") ? "\n\n" : "\n";
+      else depth = token.startsWith("</") ? Math.max(0, depth - 1) : depth + 1;
+      continue;
+    }
+    const spaced = stripTags(token, false);
+    const word = spaced.trim();
+    const bold = depth > 0;
+    if (runs.length && !gap && spaced.startsWith(" ")) gap = " ";
+    if (!word) continue;
+    if (runs.length) append(gap, gap === " " && bold && Boolean(runs.at(-1).bold));
+    append(word, bold);
+    gap = spaced.endsWith(" ") ? " " : "";
+  }
+  return runs;
+}
+
 // XenForo's alignment wrapper can open before the Overview heading. Track
-// inherited alignment while slicing the visible body, and return only text
+// inherited alignment while slicing the visible body, and return text runs
 // and recognized CSS values across IPC.
 function overviewLayout(body, start, end) {
   const blocks = [];
@@ -629,8 +666,8 @@ function overviewLayout(body, start, end) {
   const validAlign = /^(?:left|right|center|justify)$/i;
   let from = start;
   const append = (to, align) => {
-    const text = postSectionText(body.slice(from, to));
-    if (text) blocks.push({ align, text });
+    const runs = overviewRuns(body.slice(from, to));
+    if (runs.length) blocks.push({ align, runs });
   };
 
   TAG.lastIndex = 0;
@@ -654,7 +691,7 @@ function overviewLayout(body, start, end) {
     }
   }
   append(end, stack.at(-1)?.align || "");
-  return blocks.some(({ align }) => align) ? blocks : [];
+  return { blocks };
 }
 
 // Formatting tags can appear anywhere in a sentence. Match section labels
@@ -703,7 +740,7 @@ function extractPostSections(body) {
   }
 
   let overview = "";
-  let layout = [];
+  let layout = { blocks: [] };
   const changelog = [];
   // A named history can wrap version spoilers. Render their labels as part
   // of the outer history and ignore their headings as section boundaries.
@@ -756,7 +793,7 @@ function extractPostSections(body) {
  *   every existing caller is unaffected.
  * @returns {{downloads:Array, patches:Array, extras:Array, translations:Array,
  *            loggedIn:boolean|null, threadId:string|null, found:boolean,
- *            title:string, version:string, overview?:string, overviewLayout?:Array, changelog?:string}}
+ *            title:string, version:string, overview?:string, overviewLayout?:{blocks:Array}, changelog?:string}}
  */
 // Use the matching closing div so media from replies is not mistaken for title artwork.
 function firstPostBody(source, cfg) {

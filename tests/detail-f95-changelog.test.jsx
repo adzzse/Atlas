@@ -105,15 +105,35 @@ test('About displays the cached full overview with its original block alignment'
   window.electronAPI.getCachedF95Changelog.mockResolvedValueOnce({
     version: '', fetchedAt: Date.now(), changelog: '',
     overview: 'A complete centered paragraph.\nA right-aligned signoff.',
-    overviewLayout: [
-      { align: 'center', text: 'A complete centered paragraph.' },
-      { align: 'right', text: 'A right-aligned signoff.' },
-    ],
+    overviewLayout: { blocks: [
+      { align: 'center', runs: [{ text: 'A complete centered paragraph.' }] },
+      { align: 'right', runs: [{ text: 'A right-aligned signoff.' }] },
+    ] },
   })
   await renderGame({ f95Id: 42, overview: 'A complete' })
   expect(screen.getByText('A complete centered paragraph.').style.textAlign).toBe('center')
   expect(screen.getByText('A right-aligned signoff.').style.textAlign).toBe('right')
   expect(window.electronAPI.updateLinksGet).not.toHaveBeenCalled()
+})
+
+test('About refreshes an alignment-only cache and renders inline bold as text', async () => {
+  const overview = 'Before the gate opens.'
+  window.electronAPI.getCachedF95Changelog.mockResolvedValueOnce({
+    version: '', fetchedAt: Date.now(), changelog: '', overview,
+    overviewLayout: [{ align: 'center', text: overview }],
+  })
+  window.electronAPI.updateLinksGet.mockResolvedValueOnce({
+    ok: true, changelog: '', overview,
+    overviewLayout: { blocks: [{ align: 'center', runs: [
+      { text: 'Before ' }, { text: 'the gate', bold: true }, { text: ' opens.' },
+    ] }] },
+  })
+  await renderGame({ f95Id: 42 })
+  expect(window.electronAPI.updateLinksGet).toHaveBeenCalledWith({ threadId: 42, force: true })
+  const emphasized = screen.getByText('the gate')
+  expect(emphasized.tagName).toBe('STRONG')
+  expect(emphasized.parentElement.style.textAlign).toBe('center')
+  expect(emphasized.parentElement.textContent).toBe(overview)
 })
 
 test('About keeps the custom description when the thread has its own overview', async () => {

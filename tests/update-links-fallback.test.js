@@ -175,7 +175,7 @@ describe('f95 challenge fallback', () => {
     const html = f95page('true',
       '<div style="text-align: center"><b>Overview:</b><br>' +
       'In <b>Gatekeeper 17</b>, choose who passes the gate.<br>' +
-      '<b>Every decision counts.</b><br><i>Remember your first shift.</i></div>' +
+      '<strong>Every <b>decision</b> counts.</strong><br><i>Remember your first shift.</i></div>' +
       '<p style="text-align: right">See you at the gate.</p>' +
       '<div><b>Thread Updated:</b> 2026-12-27</div>' +
       '<b>Changelog</b><br>' + spoiler('', 'First release') + bodyWithMega)
@@ -185,10 +185,16 @@ describe('f95 challenge fallback', () => {
     expect(result.overview).toBe(
       'In Gatekeeper 17, choose who passes the gate.\nEvery decision counts.\nRemember your first shift.\nSee you at the gate.',
     )
-    expect(result.overviewLayout).toEqual([
-      { align: 'center', text: 'In Gatekeeper 17, choose who passes the gate.\nEvery decision counts.\nRemember your first shift.' },
-      { align: 'right', text: 'See you at the gate.' },
-    ])
+    expect(result.overviewLayout).toEqual({ blocks: [
+      { align: 'center', runs: [
+        { text: 'In ' },
+        { text: 'Gatekeeper 17', bold: true },
+        { text: ', choose who passes the gate.\n' },
+        { text: 'Every decision counts.', bold: true },
+        { text: '\nRemember your first shift.' },
+      ] },
+      { align: 'right', runs: [{ text: 'See you at the gate.' }] },
+    ] })
     expect(result.changelog).toBe('First release')
   })
 
@@ -232,7 +238,8 @@ describe('f95 challenge fallback', () => {
       const update = handlers.get('update-links-get')
       const snapshot = await read(null, params)
       expect(snapshot).toEqual({
-        overview: 'The whole description', overviewLayout: [{ align: 'center', text: 'The whole description' }],
+        overview: 'The whole description',
+        overviewLayout: { blocks: [{ align: 'center', runs: [{ text: 'The whole description' }] }] },
         changelog: 'v2.0\nOlder notes',
         version: 'v21.0.0 wip.8194', fetchedAt: expect.any(Number),
       })
