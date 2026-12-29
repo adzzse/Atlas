@@ -237,6 +237,21 @@ Sổ theo dõi tùy biến của `adzzse/Atlas`, lập ngày **03/09/2026**, c�
 - Settings → Interface → Open game About by default lưu dưới `Interface.autoOpenGameAbout`, mặc định tắt. Khi bật, About mở lúc vào game. Nút ⓘ vẫn đóng/mở trong lượt xem và việc tải lại metadata game hiện tại giữ lựa chọn thủ công.
 - Mã và test: `electron/config/configSchema.js`, `src/components/settings/Interface.jsx`, `src/components/detail/GameDetailPage.jsx`, `tests/detail-f95-changelog.test.jsx`.
 
+### F27 — Cập nhật NSIS có kiểm tra đích trên Windows Fork
+
+- Chỉ bản cài all-users đã đăng ký, đang chạy đúng đường dẫn trên kênh Fork, được dùng cập nhật NSIS trong app. Portable, bản đã dời và kênh Stable/Nightly dùng luồng ZIP thủ công. Trình cài xác minh lại đích trước khi thay file, kể cả khi Elevate chuyển tiếp đối số.
+- Mã và test: `electron/update/windowsNsis.js`, `build/installer-fork.nsh`, `build/installer.nsh`, `tests/windows-nsis.test.js`, `tests/installer-nsh.test.js`, `scripts/check-fork-nsis.js`.
+
+### F28 — Thêm game chưa cài và chuyển game về Wishlist
+
+- Install có thể thêm một game catalog vào Library ở trạng thái chưa cài mà không tải file. Khi xóa title, tùy chọn xóa các thư mục cài liên kết có thể chuyển title về Wishlist với định danh catalog tương ứng.
+- Mã và test: `electron/ipc/importer.js`, `electron/db/games.js`, `src/components/detail/titleDeletionConfirmation.js`, `tests/add-catalog-to-library.test.js`, `tests/delete-game-completely.test.js`, `tests/title-deletion-confirmation.test.jsx`.
+
+### F29 — Cấu trúc thư mục cài nhiều phiên bản
+
+- Khi Install/Extract thêm một phiên bản cho game đã cài, dùng cấu trúc nhiều phiên bản trong Settings → Library, mặc định `{title}/{version}`. Chỉ chuyển thư mục phẳng cũ khi xác định được đó là bản do Atlas giải nén tại đích mặc định. Replace Version và import tại chỗ giữ cách bố trí của chúng.
+- Mã và test: `electron/library/archiveLayout.js`, `electron/ipc/importer.js`, `src/components/settings/Library.jsx`, `tests/archive-layout.test.js`, `tests/collection-folder-layout.test.js`.
+
 ## 3. Checklist khi Nightly có bản mới
 
 Thông báo Nightly ≠ merge source ≠ phát hành Fork ≠ cài binary. Hiện **không có auto-merge upstream vào Fork**; CI chỉ build mã đã được đưa lên branch `fork`.
@@ -455,3 +470,19 @@ Nightly thêm backup thư viện offline, lịch sử backup và restore kiểm 
 
 - **Kiểm tra source đạt.** Node 22.20.0, `npm ci`, `npm run check` với thư mục TEMP có đường dẫn chuẩn, 309 file test, 3.031 passed và 13 skipped, renderer build thành công, kiểm tra diff sạch. Test fixture kiểm tra các đường Fork chính, gồm cài và mở đúng version, lịch sử, sort cũ, media, guard cập nhật và thao tác mở ZIP release.
 - **AI assistance — Codex (GPT-6).** Giải xung đột Git, ghép updater, cấu hình nguồn release, Windows ZIP workflow, ứng dụng và IPC/DB cùng các regression liên quan. Phần bổ sung Nightly còn lại đến từ upstream.
+
+
+## 12. Tích hợp Nightly 0.9.19
+
+Mốc Nightly `99808ba3e743c68ed675c1e61cb20a737d134c06`, Fork trước merge `6a7d768b1478a8120a7acba963e81748634c5023`, merge base `d5dc14c`. Bảy commit incoming chuẩn bị Stable 0.9.19, đổi danh tính ứng dụng Windows sang The Nautilus Society và tách xuất bản gói Windows/Linux theo trạng thái sẵn sàng. Stable và Nightly yêu cầu chữ ký và danh sách file runtime cho ZIP Windows, công bố manifest sau khi kiểm tra gói và dùng bản sẵn sàng trước đó khi cần. Stable giữ tag theo đúng commit và chưa bật tự cài Windows. Pin taskbar đã tạo theo danh tính cũ có thể cần ghim lại.
+
+| Phạm vi | Quyết định và bằng chứng |
+| --- | --- |
+| F01–F08 và F27 | **Kết hợp.** Giữ nguồn publish/manifest Fork tại `adzzse/Atlas`, ZIP kèm checksum và NSIS tự cập nhật có chặn sai đích. Nhận AppUserModelID mới và làm mới danh tính shortcut của installer hiện có, giữ GUID NSIS, tên gói, đường dẫn dữ liệu và ID add-on Firefox. Metadata dự án trỏ upstream, kiểm tra metadata release theo nguồn của build. |
+| Stable và Nightly | **Nhận** workflow xuất bản theo platform và kiểm tra ZIP ký số; cấu hình Fork giữ workflow riêng. Giữ chuẩn hóa đường dẫn fixture trên Windows khi thêm test Stable vào `scripts/check-os-release.js`. |
+| F09–F26 và F28–F29 | **Giữ** các yêu cầu Library/Wishlist, collection/sort, tray/cửa sổ và media. Giữ các cải tiến About F95 sau mốc trước, gồm tách đúng phần overview/changelog, căn lề, chữ đậm và refresh mô tả đã lưu. 178 đường dẫn tùy biến ngoài incoming diff giữ nguyên. |
+
+- `npm ci` thành công trên Node 22.20.0. Focused Vitest đạt 17 file, 112 passed và 1 skipped. Bộ contract xuất bản đạt 8 passed và 1 skipped dành cho Linux. Guard metadata tái hiện lỗi khi lấy URL dự án upstream so với feed Fork, rồi đạt sau khi dùng nguồn upstream chuẩn.
+- Full `npm run check` đạt trong worktree sạch có cùng mã staged, gồm lint 0 lỗi/73 cảnh báo, contract scripts, 313 file test với 3.069 passed/13 skipped và renderer build. Checkout chính chứa bản app lưu trong `.codex` nên IPC scanner nhận nhầm các handler lịch sử. Kiểm tra cả hai diff đạt.
+- Kiểm chứng cài đặt cũ → mới và pin taskbar trên máy người dùng chưa thực hiện. Quy trình này giao mã nguồn và prerelease Fork.
+- AI assistance — **Codex (GPT-6)** gỡ xung đột `README.md` và `scripts/check-os-release.js`, ghép kiểm tra danh tính trong `scripts/check-app-repo.js` và `.github/workflows/windows-installer-identity.yml`, và cập nhật ghi chú này. Thay đổi Nightly còn lại lấy từ lịch sử upstream.
